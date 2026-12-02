@@ -1,5 +1,16 @@
 # Changelog
 
+## Sprint 7a — 2026-12-02 (client feedback from the v0.1 preview; D-030)
+- **One project per building, fractions as its sub-items.** The project screen has a **Fractions** card: each fraction with its open observations ("Sem fração" first, when such observations exist); a tap opens the observation list filtered to it (which gets a "Sem fração" chip). Fractions are in natural order (`2E` before `10A`).
+- **Report per apartment, or any group, from one project.** Generate has fraction chips (all on by default); the cover lists the fractions included ("Frações: 1D, 2E" / "Todas") and the file name names them: `Obra - 1D, 2E - 2026-12-02 - PT.pdf` / `Obra - Todas - …`.
+- **Report history per project.** Every report is kept until the user deletes it: a list (date, fractions, language, pages, size) with Open and Share on Android, Open and "Guardar uma cópia…" on Windows, and Delete after a confirmation (removes the PDF, its metadata and its share copies; deleting the project removes all). This replaces "one latest report per project" (D-028). v0.1's single report becomes the first entry at the first start, as "all fractions". **No database migration.**
+- **PDF order: ascending by reference** (fraction, then number; observations without a fraction first, 01 first), replacing "newest first". The app's observation list stays newest first.
+- **A blank fraction also when numbers run per fraction:** such observations get their own sequence (`LAM-01`, `LAM-02`, pins `01`, `02`) beside `LAM-A-01`; the PDF's crop pin shows the same label. The "choose a fraction" error is gone.
+- **Layout on small screens and large fonts** (seen on the client's Xiaomi): long project and plan names wrap inside their own column, header buttons drop below the name instead of sitting on it, and each section of the project screen is a card with its buttons inside ("Importar planta" in the Plantas card).
+- **Internals:** one atomic writer (`write_via_part`: part file → fsync → rename) for the stored report, share copies and saved copies (the ultrareview's nit); a report run found after a page reload is adopted as a job, so the card follows it and Back-at-root counts it. **Known limit (D-030):** after an Android activity recreation (a density or font-size change mid-run) Back on Projects still closes the app and ends the run, because Tauri's back listener is lost then; the native fix is described, not built.
+- Not in this sprint (waiting for the client; options in D-030, no code): renumbering after a delete, changing the numbering scope after the first number.
+- Tests: Rust 169 (was 155), frontend 160 (was 147). Emulator checks E1–E11 in D-030; P30 and Windows results pending.
+
 ## v0.1 super review and fix pass — 2026-10-27 (D-029)
 - **Review:** the five Open Code Review runs of the branch and six area reviews (data safety, report, Android files, Windows files, performance at 50 × 3, first-time tester) of the app as it ships in v0.1. Nothing blocks the preview; the ~35 "later" findings are in the plan's backlog (§4).
 - **Fixed:**
