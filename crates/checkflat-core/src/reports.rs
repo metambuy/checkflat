@@ -1114,7 +1114,8 @@ mod tests {
         drop((held, held_copy));
         let mut report = SweepReport::default();
         let live: HashSet<String> = [p.clone()].into();
-        sweep_orphans(&data, &live, &mut report);
+        // The sweep takes the canonical data dir (on Windows the `\\?\` form).
+        sweep_orphans(&data.canonicalize().unwrap(), &live, &mut report);
         assert!(!pdf.exists(), "the leftover PDF goes with the next sweep");
     }
 

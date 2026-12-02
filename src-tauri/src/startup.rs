@@ -55,14 +55,11 @@ fn sqlite_busy(e: &rusqlite::Error) -> bool {
 /// The OS says the file is in use: `EBUSY` / `ERROR_BUSY` (`ResourceBusy`), and on Windows a sharing
 /// or lock violation (32, 33) — what a PDF viewer, a backup or an antivirus scan gives.
 fn file_in_use(e: &std::io::Error) -> bool {
-    if e.kind() == std::io::ErrorKind::ResourceBusy {
-        return true;
-    }
     #[cfg(windows)]
     if matches!(e.raw_os_error(), Some(32 | 33)) {
         return true;
     }
-    false
+    e.kind() == std::io::ErrorKind::ResourceBusy
 }
 
 /// Which advice fits this failure: [`Advice::CloseOthers`] when anything in the error's chain is a
