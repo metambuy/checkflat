@@ -159,7 +159,7 @@ fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
     let reports_dir = data.join("reports");
     let kept = [
         format!("{}-20261022T100000000Z.pdf", live.id),
-        format!("{}.json", live.id),
+        format!("{}-20261022T100000000Z.json", live.id),
         format!("{dead}-notes.txt"),
         "p1-20261012T100000000Z.pdf".to_string(),
         "readme.txt".to_string(),
@@ -191,12 +191,12 @@ fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
 }
 
 fn new_report() -> NewReport {
-    NewReport { name: "Live - 2026-10-22 - PT.pdf".into(), lang: "pt".into(), pages: 1, created_at: "2026-10-22T10:00:00.000Z".into() }
+    NewReport { name: "Live - 2026-10-22 - PT.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, created_at: "2026-10-22T10:00:00.000Z".into() }
 }
 
-/// D-029: a kill during a generation can leave part files, or a new PDF that the metadata does not
-/// name yet (between the two renames), or the earlier PDF (before the prune). The next start
-/// removes them and keeps the report the metadata names.
+/// D-029, D-030: a kill during a generation can leave part files, or a new PDF that no metadata
+/// names yet (between the two renames). The next start removes them and keeps every report that
+/// has its own metadata.
 #[test]
 fn leftovers_of_an_interrupted_generation_are_removed_at_startup() {
     let dir = tempfile::tempdir().unwrap();
@@ -227,9 +227,9 @@ fn leftovers_of_an_interrupted_generation_are_removed_at_startup() {
     expected.sort();
     assert_eq!(got, expected);
     assert!(named.exists());
-    assert!(reports_dir.join(format!("{id}.json")).exists());
+    assert!(reports_dir.join(format!("{id}-20261022T100000000Z.json")).exists());
     assert!(reports_dir.join(format!("{id}-notes.txt")).exists());
-    assert_eq!(reports::latest(data, id).unwrap(), Some(meta), "the named report is still the latest");
+    assert_eq!(reports::list(data, id).unwrap(), [meta], "the named report is still listed");
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 

@@ -1,5 +1,6 @@
 // Checkflat report template (Sprint 5; layout from the client's answers of 2026-10-13, D-025).
-// Cover, then the open observations as a continuous list, newest first, several per page. Per
+// Cover, then the open observations as a continuous list ordered by reference (fraction, then
+// number; D-030, replacing "newest first"), several per page. Per
 // observation: the header (project name, plan title), the ID and the plan row (crop with the
 // labelled pin beside the overview with the crop outlined in red) stay together on one page; the
 // description is never split; the photos follow two per row (Martín's decision of 2026-10-26,
@@ -27,7 +28,8 @@
 #set text(font: "Liberation Sans", size: 10.5pt, lang: data.lang, region: data.region)
 #set par(justify: true, leading: 0.65em)
 
-// ---- cover (provisional: no logo, no attendees yet) ----
+// ---- cover (provisional: no logo, no attendees yet); the fractions line says which apartments
+// the report covers (D-030) ----
 #v(70mm)
 #text(size: 24pt, weight: "bold", fill: blue)[#data.title]
 #v(8mm)
@@ -38,6 +40,8 @@
 ]
 #v(6mm)
 #text(size: 11pt)[#L.date: #data.date]
+#v(1mm)
+#text(size: 11pt)[#L.fractions: #data.fractions]
 #if data.observations.len() == 0 [
   #v(12mm)
   #text(fill: luma(110))[#L.no_observations]
@@ -113,7 +117,7 @@
   ))
 }
 
-// ---- the observations, newest first, as a continuous list ----
+// ---- the observations, by reference, as a continuous list ----
 // Spacing inside the list is explicit (`v`), with the implicit paragraph/block spacing off: the
 // ≈ 4.4 mm Typst would add around every piece made the head (header + ID + plan row) ≈ 129 mm,
 // just too tall to follow two photos on a page, so every observation took two pages (D-025).
