@@ -377,3 +377,31 @@ fn a_selection_filters_orders_and_is_named_on_the_cover() {
         assert!(collect(&conn, data, &pid, Lang::En, "UTC", 0, Some(&bad)).is_err(), "{bad:?}");
     }
 }
+
+/// D-030: numbers per fraction with a blank fraction — its observations are `LAM-01` with the pin
+/// label `01` (no dangling dash), the other fraction's `A-01`; both pins are drawn on a prepared
+/// plan, with their labels, and the report renders.
+#[test]
+fn a_blank_fraction_pin_carries_its_own_label_into_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let conn = common::open(data);
+    let pid = common::project(&conn, "Obra", "");
+    projects::update_ref_settings(&conn, &pid, "LAM", DEFAULT_TEMPLATE, Scope::Fraction).unwrap();
+    let a1 = common::plan(&conn, data, &pid, "Piso 1", common::A1);
+    common::pyramid(&conn, data, &a1, &[1024, 2048, 4096]);
+    let photo = |n: u32| common::photo_seeded(data, 200, 150, "2026-01-01T00:00:00.000Z", n);
+    common::observation_in(&conn, data, &a1, 0.3, 0.4, "A", "in A", &[photo(1)]);
+    common::observation_in(&conn, data, &a1, 0.6, 0.5, "", "no fraction", &[photo(2)]);
+    let input = prepare(data, collect(&conn, data, &pid, Lang::Pt, "UTC", 0, None).unwrap()).unwrap();
+    let obs = &input.data.observations;
+    assert_eq!(obs.iter().map(|o| (o.display_ref.as_str(), o.marker.as_str())).collect::<Vec<_>>(), [("LAM-01", "01"), ("LAM-A-01", "A-01")]);
+    assert!(obs.iter().all(|o| o.crop.is_some()), "both pins are drawn on the plan crop");
+    let pdf = render(&input).unwrap().pdf;
+    // The label drawn in each crop is the first word after "Planta:" of its block.
+    let doc = lopdf::Document::load_mem(&pdf).unwrap();
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    let text = doc.extract_text(&pages).unwrap();
+    let labels: Vec<&str> = text.split("Planta:").skip(1).filter_map(|rest| rest.split_whitespace().next()).collect();
+    assert_eq!(labels, ["01", "A-01"], "pin labels in the PDF: {text}");
+}
