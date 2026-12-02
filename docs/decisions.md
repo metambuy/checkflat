@@ -862,3 +862,90 @@ A short PT guide for the tester (install and SmartScreen, his own plan, a photo 
   - **Tests:** Rust **155** (was 154); clippy `-D warnings` clean; the frontend is untouched.
   - **CI:** run 85 (head `efc04ec`; the app's code last changed in `c90164c`): checks, the signed release APK (both guards) and the Windows installer green. The Windows job ran the new test and the lock tests (`share_copy_with_an_earlier_copy_held_open`, where the refresh meets a held copy) on `windows-latest`: all pass. APK **38,676,262 B, +316 B over run 84** (38,675,946 B, the head before the fix; run 81 was 38,674,790 B). The commit that records this changes docs only.
 - **Open after the review.** The "later" list is in the plan's backlog; the Windows results are still pending the preview; HyperOS itself, the client's phone and the client's view of the two-per-row layout are unchanged from "Open after 6b".
+
+## D-030 — Sprint 7a: one project per building, report history by fraction, order by reference, blank fraction numbers (2026-11-27 …)
+**Context.** The client tried v0.1 and asked (relayed by Martín) for: **one project per building, with its fractions (apartments) as sub-items**; one report per apartment or per group of apartments from that project; every report kept in a list; the PDF in ascending order of reference, 01 first; a blank fraction also when numbers run per fraction; and, seen on the client's Xiaomi, a project screen where "Nuance Alvalade" wrapped under the Rename button and "Importar planta" overlapped the Observações card. Martín added the backlog item from the ultrareview of PR #10 (`reportRunning` after a page reload). Approved plan: `docs/sprint-7-plan.md`. Martín's answers in the plan review: observations without a fraction ("Sem fração") sort **first**, in the PDF and in the Fractions section; the in-app observation list stays **newest first**. Visits move to Sprint 7b.
+
+**No SQLite migration** (the plan's condition: stop and tell Martín before writing one, because the client may now have real data). None was needed:
+- the fraction selection and the report history live in per-report metadata files, as report metadata already did;
+- a blank fraction's own sequence reuses `project.next_seq`, which a project numbered per fraction never touches (D-020 keeps `project.next_seq` for the project scope, `fraction.next_seq` for each fraction);
+- the Fractions section's counts are a query.
+
+**What this replaces.** D-028's "one latest report per project" and its prune (every report is kept until the user deletes it); plan §0, 2026-10-01 and 2026-10-13, "newest first" (the PDF is ordered by reference; the app's list is not); D-020's "empty fraction is rejected when numbers run per fraction" (`fraction_required` is gone).
+
+**Outcome.**
+- **Fractions stay a property of each observation**, not of a plan (a plan can hold several apartments, an apartment can span plans).
+  - The project screen has a **Fractions** card: each fraction with its open observations, "Sem fração" first and only when such observations exist, fractions with none included. A tap opens the observation list filtered to it; the list gets a "Sem fração" chip (`""`). Fractions are in natural order, case-insensitive (`2E` before `10A`; `refs::fraction_cmp`), also in the settings list, the chips and the report.
+  - `fractions::summary` counts open observations (all of them until visits exist).
+- **Report at project level.** Generate has fraction chips (all on by default; a tap with all on narrows to that one, further taps add or remove; none selected disables Generate; a line "n observações"). All on is sent as `null` ("all fractions", also those added later), otherwise the codes (`""` for no fraction); an empty or unknown selection is refused (`validation`) before anything is read. A project without a fraction code shows no chips.
+  - **Cover** lists the fractions included ("Frações: Sem fração, 1D" / "Frações: Todas"; EN "Fractions: … / All") from `fraction_names`, in the report's language.
+  - **File name** `<project> - <fractions> - <date> - <LANG>.pdf`, e.g. `Edifício X - 1D, 2E - 2026-12-02 - PT.pdf` or `… - Todas - …`; the fractions part is cleaned like the project name, and over 60 bytes it keeps the first whole codes and ` +N`.
+  - **Order**: by fraction (natural order, blank first), then number; the same sort whatever the numbering scope.
+- **Report history.**
+  - Files: `reports/<project>-<stamp>.pdf` and `reports/<project>-<stamp>.json` (metadata v2: `id` = the stamp, `fractions`, and the v1 fields). Open, Share, Save a copy and Delete take the report id; the WebView still never passes a path.
+  - `write_report` prunes nothing. `list` shows a report only if its metadata is of this version, names its own file, a safe name, and the PDF is there with the recorded size.
+  - **`delete`** removes the metadata first (it leaves the history at once, and a failure leaves the report whole), then the PDF, then its share-copy folder; a PDF or copy held open on Windows is logged and left, and the sweep or the 24 h purge takes it later. Project delete removes every report.
+  - **v0.1's `reports/<project>.json`** is converted by the startup sweep into the file of the PDF it names, `fractions: null` (those reports held everything); the new file is written (part → fsync → rename) before the old one is removed, so a kill in between loses nothing and the next start finishes. An unusable old file is removed and its PDF goes as a leftover.
+  - The sweep for live projects also removes part files, PDFs no metadata of their own names, and metadata whose PDF is missing or the wrong size.
+  - The card shows the history ("27.11.2026 10:21 · 1D, 2E · PT · 12 páginas · 3,1 MB") with Open + Share (Android) or Open + "Guardar uma cópia…" (desktop) and Delete after "Eliminar este relatório? O ficheiro PDF é apagado."
+- **One writer.** `write_via_part(dest, part, fill)`: create the part file, let `fill` write it, fsync, rename, remove the part file on failure (a failed removal is logged unless there was nothing to remove). The stored report and its metadata, the share copy and the saved copy all use it; the share copy gains the fsync it lacked and logs a failed removal, and the saved copy no longer reopens the part file. The ultrareview's nit is closed.
+- **Blank fraction when numbers run per fraction.** Its observations get their own sequence — `seq_key = ''`, counter `project.next_seq`, so `LAM-01`, `LAM-02` beside `LAM-A-01` — and the database's rules hold unchanged (`UNIQUE(project_id, seq_key, seq)`, `CHECK (seq_key = '' OR seq_key = fraction)`). The template already renders `LAM-01` without a fraction. A blank number locks the scope like any issued number. The **pin label** is `01` in that case (`refs::marker`, not `-01`) and the report's crop pin uses the same label (a report test reads it from the PDF). The sheet's live "Ref:" preview shows `LAM-04` for a blank fraction.
+- **`reportRunning` from the backend after a reload** (`jobs.adoptBackendRun`, called by the app root and the card): the backend's run is registered as a job, so the card follows it, `watchRunning` counts it, and its end re-reads the history. A failed look rejects the job instead of leaving "Generating…". `followReloaded` and `followBackend` are gone. **Finding (checked, not fixed): after an activity recreation Back on Projects still closes the app.**
+  - On the emulator `wm density 400` mid-run reloads the page. The page adopts the run and registers its Back listener (the `app` plugin's `registerListener` is logged), but pressing Back never reaches it (a setting row written from `onBack` stayed empty), and the process ends exactly as on `main`.
+  - Without a reload Back, Back during a run still moves the app to the background (pid unchanged; the same trace shows `onBack` and `toBackground`).
+  - The cause looks like Tauri's Android back listener being lost when the activity is recreated (`AppPlugin` keeps its listeners per plugin instance). Ruled out: wry's second back callback (`handleBackNavigation = false` in `MainActivity` changed nothing; reverted).
+  - **Native fix, not built (beyond the plan, Martín chose to document):** a back callback in `MainActivity` that moves the task to the back while a static flag is set, set by Rust when a run starts and ends through our plugin. Cost: Kotlin, a plugin command, an emulator check by density change and a P30 check. The case needs an activity recreation mid-run (density, font size or orientation change), which normal use does not hit; the cost of hitting it is one regenerable report (H1–H3).
+- **Layout (client's Xiaomi).** `.fit` (a name column that takes ≥ 8 rem, wraps inside it and breaks long words) and `.btns` (the buttons together) replace `grow` beside buttons on the project header, the plan rows and the Projects list; the project screen's sections are cards of their own (Fractions, Report, Reports, Observations, Plans), so "Importar planta" sits in the Plantas header and no button leaves its card.
+- **Tests: Rust 169 (155 on `main`), frontend 160 (147).** `pnpm check`, `cargo test --workspace --all-features`, clippy `-D warnings` clean. New: the blank sequence (counter, lock, uniqueness, deletes, preview), natural order, the summary, the writer for all three callers, history keep/list/get/delete (also with a held PDF), the v0.1 conversion and its failure paths, every sweep rule, the file names with fractions (cleaning, 60-byte cut), the selection (filter, order, cover in PDF text, refusals), the blank pin label in the PDF, `adoptBackendRun`, the selection helpers, the chips with `""`, `fractionsLabel`. The photo-layout fixtures were re-tuned for the new order (created last to first so the page flow they were built for is unchanged). **Mutation-checked:** without the sort the report-order test fails; with the blank-fraction branch removed (a blank fraction drawing on a fraction's counter) the blank-sequence test fails; with a prune after the write `write_keeps_every_report_and_its_metadata` fails; with the adopt guard removed the local-job test fails.
+
+**CI** (PR #11): run 89 (head `3730390`, the last change to what the app contains) — checks, the signed release APK (no `dev_seed_observations`; `FileProvider OK … cache-path|captures/ cache-path|reports/`) and the Windows installer (core and report tests, with the lock tests) green. APK **38,785,542 B, +109.3 KB over run 85** (38,676,262 B): the history, the selection and the Fractions card.
+- The first run (head `ed27b08`) failed twice, both fixed in `3730390`: the new Windows test `delete_with_the_pdf_held_open_still_leaves_the_history` passed the sweep a data dir that is not canonical (the sweep compares canonical paths, `\\?\` on Windows; the other sweep tests already did this); and the CI's newer clippy (1.100) flags `file_in_use` in `src-tauri/src/startup.rs` (`needless_bool`: on Linux the `#[cfg(windows)]` block is gone), code from D-029 that passed on the older toolchain. The commits after run 89 change docs only.
+
+**Emulator check (Android 15 `Phone_API35`, debug builds, 2026-12-02; the data of the 6b checks, backed up first).**
+
+| # | Check | Result |
+|---|---|---|
+| E1 | v0.1 build → this build over it, data kept | ✅ `reports/<id>.json` became `<id>-<stamp>.json` (`fractions: null`, same name, pages, bytes, date); both old reports in the history; Open → Drive's viewer from `cache/reports/<project>/<stamp>/` |
+| E2 | a project numbered per fraction | ✅ five observations created through the commands: `LAM-01`, `LAM-A-01`, `LAM-02`, `LAM-03`, `LAM-A-02`, pins `01`, `A-01`, `02`, `03`, `A-02`; database `seq_key ''`/1–3 and `A`/1–2, `next_seq` 4, scope locked; the sheet's preview then showed `Ref: LAM-04` |
+| E3 | Fractions section | ✅ "Sem fração 50 observações / C 1 observação"; a tap opens the list with its chip on ("1 observação", "50 observações"); Back returns to the project |
+| E4 | subsets | ✅ "Test - C - 2026-12-02 - PT.pdf" (cover "Frações: C", 2 pages); "Frac E2 - Sem fração, A - … - PT.pdf": cover "Frações: Sem fração, A", IDs `LAM-01, -02, -03, LAM-A-01, -02`; EN "A" only: `LAM-A-01, -02`; an empty selection → `validation` |
+| E5 | full report and history | ✅ "Test - Todas - … - PT.pdf" (52 pages, generated while the app was in the background); history newest first with the v0.1 report; Open each |
+| E6 | Delete | ✅ Cancel kept all three; Delete removed the PDF, the metadata and the share folder `<project>/<stamp>`; the others stayed |
+| E7 | kill mid-run, planted leftovers | ✅ part files, a PDF without metadata and a metadata without its PDF were removed at the start; the whole reports and Generate enabled |
+| E8 | page reload during a run (density change) | ⚠️ on `main` Back on Projects ends the process (reproduced first); on this build the page adopts the run but Back still ends it — the finding above; the normal Back, Back path backgrounds the app on both |
+| E9 | project delete | ✅ a throwaway project with two reports and a share copy: all its files gone, the other projects' untouched |
+| E10 | 360 CSS px | ✅ with E11 |
+| E11 | every screen at 360 CSS px (`wm density 480`) and ≈ 309 px (`wm density 560`) with `font_scale 1.3`, EN and PT: projects, project (long name "Nuance Alvalade — Torre Poente, Bloco A", Fractions, report card, history, plans), settings, list, plan, draft pin, observation sheet | ✅ no overlap, nothing off the screen, no button outside its card (a script over the DOM at each screen, plus screenshots); both reset afterwards (`font_scale 1.0`, `wm density reset`) |
+
+Driven by `adb`, by DevTools over the WebView socket (clicks and `invoke` calls on a debuggable build) and by `adb exec-out screencap` of the emulator only.
+
+**P30 checklist (Martín, by touch; the CI release build installed over the current one with `adb install -r`, data kept).** Results: pending.
+1. About line: "Versão 0.1.0 (build N)", N the CI run.
+2. "Perf A1 4a": its old report is in the **Relatórios** list (date, "Todas", language, pages, size); Open works.
+3. The **Frações** card: counts, "Sem fração" first when it has observations; a tap opens the list on that fraction; Back returns to the project.
+4. A report for one fraction (tap its chip) and one for all: the file names (the share sheet shows them), the cover's "Frações:" line, the order of the IDs in the PDF (01 first); both in the history, newest first.
+5. Share (Gmail) and Open of an **older** report from the list.
+6. Delete: Cancelar keeps it, Eliminar removes it; it is gone after a restart.
+7. A project numbered per fraction: an observation with no fraction is `…-01` and its pin `01`; the same for a second one; a fraction's own numbers are separate.
+8. A restart keeps the history.
+9. **Layout (E11):** with the system font size at its largest and then with the display size at its largest (also once at the default), in EN and PT, open Projetos, a project with a long name, its Definições, Observações, a plan, the observation sheet: nothing overlaps, each card's buttons stay inside it, "Importar planta" is in the Plantas card. Set both back afterwards.
+10. The full report's time (≈ 21 s expected; the images and the layout are unchanged, a subset is only smaller).
+
+No memory re-measure: images and layout are unchanged.
+
+**Windows: CI only.** The core tests, including the lock tests (adapted to report ids, plus delete with a held PDF and copy), run on `windows-latest`. Results pending the preview. **Added to D-029's checklist:** (14) the **Relatórios** list: Open and "Guardar uma cópia…" on an older row; Delete a report while its PDF is open in a viewer (it leaves the list at once; the file may stay until the viewer closes and the next start); (15) the file name in the save dialog names the fractions; (16) the Fractions card and the chips with a mouse.
+
+**Options for the client — no code in this sprint** (waiting for the client; both change refs that may already be in reports that were sent).
+- *Renumbering after a delete* (today D-017: a deleted number is never reused, so `LAM-A-01, 03` after deleting 02).
+  1. **Keep the gaps** (today). Refs in sent reports stay true; gaps show.
+  2. **Renumber on demand**, an action per scope ("Renumber A"): `seq` compacted in creation order, the counter set to the next number. Refs change under reports already sent, so the history's old PDFs would name observations by their old refs; it needs a confirmation that says so and a backup first. A core function, no schema change.
+  3. **Reuse only the last number** (when the highest issued number is deleted, the counter steps back): no gap at the end, nothing renumbered in the middle. A reused ref can then name a different observation than in a PDF already sent.
+  4. *Renumber on every delete:* refs would change without the user asking. Not recommended.
+- *Changing the numbering scope after the first number* (today D-020: locked once any number is issued, `seq_key` is never rewritten).
+  1. **Keep the lock** (today).
+  2. **Allow it with a one-off renumber**: `seq_key` and `seq` rewritten for every observation under the new scope (per project → per fraction restarts each fraction in creation order; the reverse numbers all continuously), the counters recomputed, a `.bak` first and a preview of old → new refs. Every existing ref changes. A data rewrite in a transaction, no schema change.
+  3. **Allow it only while no report exists and every number is the first of its scope** — "I chose the wrong scope on the first day". Safe, small, covers the common slip.
+  Recommendation when the client answers: 1 until asked; if asked, 3 first, then 2 with its preview.
+
+**Open after 7a.** The client's view of the history, the order and the filenames; the Windows results; the P30 results above; the native Back fix if the recreation case matters; visits (7b).
+

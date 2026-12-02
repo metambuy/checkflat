@@ -10,8 +10,11 @@ use checkflat_core::annotation;
 use checkflat_core::i18n::{t, Lang};
 use checkflat_core::models::{Observation, Photo, Plan, Project};
 use checkflat_core::paths::plan_tiles_dir;
+use checkflat_core::refs;
 use checkflat_core::repo::tiles::{self, TileManifest};
-use checkflat_core::repo::{observations, photos, plans, projects};
+use checkflat_core::repo::{fractions, observations, photos, plans, projects};
+use checkflat_core::reports::fraction_names;
+use checkflat_core::CoreError;
 use checkflat_core::rusqlite::Connection;
 use serde::Serialize;
 
@@ -34,24 +37,71 @@ pub struct ReportSource {
     /// When the report was made (UTC RFC 3339, taken in [`collect`]): the cover's date, the date in
     /// the file name and the metadata's `createdAt` all come from this one instant (D-028).
     pub created_at: String,
+    /// The fractions the report includes (canonical codes, `""` = observations without a fraction),
+    /// `None` = all of them (D-030).
+    pub fractions: Option<Vec<String>>,
+    /// The same, as the cover and the file name say it, in the report's language: `Todas`/`All`, or
+    /// the codes in natural order with the blank fraction first (`Sem fração`/`No fraction`).
+    pub fraction_names: Vec<String>,
     pub plans: Vec<PlanSource>,
-    /// Open observations, newest first, each with its photos in the order they were added.
+    /// The included open observations by reference — fraction (natural order, blank first), then
+    /// number — each with its photos in the order they were added (D-030, replacing "newest first").
     pub observations: Vec<(Observation, Vec<Photo>)>,
 }
 
-/// `zone`: IANA time-zone name of the device; `utc_offset_min`: its current offset (fallback).
-pub fn collect(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang, zone: &str, utc_offset_min: i32) -> Result<ReportSource> {
+/// The selection as the project's canonical codes: each `""` or one of the project's fractions
+/// (matched like everywhere, Unicode case-insensitively), no duplicates, in natural order. An empty
+/// selection or an unknown code is refused: a report of nothing, or of a typo, is a mistake.
+fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> Result<Vec<String>> {
+    if codes.is_empty() {
+        return Err(CoreError::Validation("no fraction selected".into()).into());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for code in codes {
+        let code = refs::validate_code(code)?;
+        let canonical = if code.is_empty() {
+            code
+        } else {
+            fractions::find(conn, project_id, &code)?.map(|f| f.code).ok_or_else(|| CoreError::Validation(format!("unknown fraction: {code}")))?
+        };
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    }
+    out.sort_by(|a, b| refs::fraction_cmp(a, b));
+    Ok(out)
+}
+
+/// `zone`: IANA time-zone name of the device; `utc_offset_min`: its current offset (fallback);
+/// `selection`: the fractions to include, `None` for all (D-030).
+pub fn collect(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang, zone: &str, utc_offset_min: i32, selection: Option<&[String]>) -> Result<ReportSource> {
     let project = projects::get(conn, project_id)?;
+    let selection = selection.map(|codes| resolve_selection(conn, project_id, codes)).transpose()?;
     let plans = plans::list_for_project(conn, project_id)?
         .into_iter()
         .map(|plan| PlanSource { tiles_dir: plan_tiles_dir(&plan.project_id, &plan.id).resolve(data_dir), plan })
         .collect();
-    let observations = observations::list_open_for_project(conn, project_id)?
+    let mut open = observations::list_open_for_project(conn, project_id)?;
+    if let Some(sel) = &selection {
+        open.retain(|o| sel.iter().any(|c| c.to_lowercase() == o.fraction.to_lowercase()));
+    }
+    open.sort_by(|a, b| refs::fraction_cmp(&a.fraction, &b.fraction).then(a.seq.cmp(&b.seq)).then_with(|| a.id.cmp(&b.id)));
+    let observations = open
         .into_iter()
         .map(|o| Ok((photos::list_for_observation(conn, &o.id)?, o)))
         .map(|r: Result<_>| r.map(|(p, o)| (o, p)))
         .collect::<Result<Vec<_>>>()?;
-    Ok(ReportSource { project, lang, clock: Clock::new(zone, utc_offset_min), created_at: checkflat_core::clock::now_iso(), plans, observations })
+    let fraction_names = fraction_names(selection.as_deref(), &t(lang, "report.fractions_all", &[]), &t(lang, "report.no_fraction", &[]));
+    Ok(ReportSource {
+        project,
+        lang,
+        clock: Clock::new(zone, utc_offset_min),
+        created_at: checkflat_core::clock::now_iso(),
+        fractions: selection,
+        fraction_names,
+        plans,
+        observations,
+    })
 }
 
 // ---- what the template sees (`sys.inputs.data`, JSON) ----
@@ -62,6 +112,8 @@ pub struct ReportData {
     pub region: Option<&'static str>,
     pub title: String,
     pub date: String,
+    /// The fractions the report includes, as the cover says them: `Todas` or the codes.
+    pub fractions: String,
     pub project: ProjectData,
     pub labels: Labels,
     pub observations: Vec<ObservationData>,
@@ -78,6 +130,7 @@ pub struct ProjectData {
 #[derive(Debug, Clone, Serialize)]
 pub struct Labels {
     pub date: String,
+    pub fractions: String,
     pub id: String,
     pub plan: String,
     pub description: String,
@@ -152,6 +205,7 @@ fn labels(lang: Lang) -> Labels {
     let s = |k: &str| t(lang, k, &[]);
     Labels {
         date: s("report.date"),
+        fractions: s("report.fractions"),
         id: s("report.id"),
         plan: s("report.plan"),
         description: s("report.description"),
@@ -165,7 +219,7 @@ fn labels(lang: Lang) -> Labels {
 /// file), then snapshots and photos. Overviews are made once per plan and shared by its
 /// observations.
 pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
-    let ReportSource { project, lang, clock, created_at, plans, observations } = src;
+    let ReportSource { project, lang, clock, created_at, fraction_names, plans, observations, .. } = src;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut stats = Stats { observations: observations.len(), ..Stats::default() };
     let plans: HashMap<&str, (&PlanSource, Option<TileManifest>)> =
@@ -267,6 +321,7 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         },
         title: t(lang, "report.title", &[]),
         date: clock.date(&created_at),
+        fractions: fraction_names.join(", "),
         project: ProjectData { name: project.name, address: project.address, code: project.code },
         labels: labels(lang),
         observations: out,

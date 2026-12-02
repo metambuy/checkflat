@@ -96,12 +96,14 @@
               </div>
             </form>
           {:else}
-            <button class="grow plain" onclick={() => go({ name: "project", id: p.id })}>
+            <button class="fit plain" onclick={() => go({ name: "project", id: p.id })}>
               <strong>{p.name}</strong>
               <span class="muted">{p.address || "—"} · {plansLabel(p.planCount)}</span>
             </button>
-            <button onclick={() => { renamingId = p.id; renameValue = p.name; }}>{t("common.rename")}</button>
-            <button class="danger" onclick={() => (toDelete = p)}>{t("common.delete")}</button>
+            <div class="btns">
+              <button onclick={() => { renamingId = p.id; renameValue = p.name; }}>{t("common.rename")}</button>
+              <button class="danger" onclick={() => (toDelete = p)}>{t("common.delete")}</button>
+            </div>
           {/if}
         </li>
       {/each}
