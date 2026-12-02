@@ -88,7 +88,7 @@
         <li class="item">
           <p class="meta">{describe(r)}</p>
           {#if android !== null}
-            <div class="row actions">
+            <div class="row acts">
               <button onclick={() => hand(r, "open")} disabled={busy || handing}>{t("report.open")}</button>
               {#if android}
                 <button onclick={() => hand(r, "share")} disabled={busy || handing}>{t("report.share")}</button>
