@@ -24,6 +24,12 @@ h2 { font-size: 1.1rem; margin: 0.75rem 0 0.25rem; }
 .list { list-style: none; margin: 0; padding: 0; }
 .row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
+/* A name beside buttons (project, plan and report rows): the name takes at least ~11 rem and wraps
+   inside it (also an unbroken long word), and the buttons — kept together in `.btns` — drop to the
+   next line when they do not fit beside it, so nothing sits on top of anything else (font scale
+   1.3 on a 360 px phone). */
+.fit { flex: 1 1 11rem; min-width: 0; overflow-wrap: anywhere; }
+.btns { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .plain { background: none; border: none; text-align: left; padding: 0.3rem 0.2rem; display: flex; flex-direction: column; gap: 0.15rem; }
 .plain strong { font-size: 1.05rem; }
 .back { color: #143c78; }

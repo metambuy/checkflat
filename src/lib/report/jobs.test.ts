@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FOLLOW_INTERVAL_MS, followBackend, runningJob, startJob, watchRunning } from "./jobs.ts";
+import { FOLLOW_INTERVAL_MS, adoptBackendRun, runningJob, startJob, watchRunning } from "./jobs.ts";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -48,35 +48,86 @@ function backend(answers: Run[], onSleep: () => void = () => {}) {
   return b;
 }
 
-test("a reloaded page follows the backend's run of its project until it ends (D-029)", async () => {
-  const b = backend([{ projectId: "p", lang: "pt" }, { projectId: "p", lang: "pt" }, null]);
-  const starts: string[] = [];
-  assert.equal(await followBackend("p", b, new AbortController().signal, (l) => starts.push(l)), true);
-  assert.deepEqual(starts, ["pt"], "the run's language, once");
-  assert.equal(b.looks, 3);
-  assert.deepEqual(b.sleeps, [FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS]);
+test("a reloaded page adopts the backend's run as a job until it ends (D-030)", async () => {
+  const seen: boolean[] = [];
+  const stop = watchRunning((r) => seen.push(r));
+  const b = backend([{ projectId: "ad1", lang: "pt" }, { projectId: "ad1", lang: "pt" }, { projectId: "ad1", lang: "pt" }, null]);
+  const found = await adoptBackendRun(b);
+  assert.deepEqual(found, { projectId: "ad1", lang: "pt" });
+  const job = runningJob<null, string>("ad1");
+  assert.ok(job, "registered like a job of this page");
+  assert.equal(job.info, "pt", "the run's language");
+  assert.deepEqual(seen, [false, true], "watchRunning counts it: Back at the root backgrounds the app");
+  assert.equal(await job.job, null, "settles to null: its result is in the history");
+  assert.equal(runningJob("ad1"), null, "forgotten once the backend is idle");
+  assert.deepEqual(seen, [false, true, false]);
+  assert.equal(b.looks, 4);
+  assert.deepEqual(b.sleeps, [FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS, FOLLOW_INTERVAL_MS]);
+  stop();
 });
 
-test("no run, or another project's run: nothing to follow", async () => {
-  for (const answers of [[null], [{ projectId: "q", lang: "en" }]]) {
-    const b = backend(answers);
-    let started = false;
-    assert.equal(await followBackend("p", b, new AbortController().signal, () => (started = true)), false);
-    assert.equal(started, false);
-    assert.equal(b.looks, 1);
-    assert.deepEqual(b.sleeps, []);
-  }
+test("an idle backend adopts nothing and tells nobody", async () => {
+  const seen: boolean[] = [];
+  const stop = watchRunning((r) => seen.push(r));
+  const b = backend([null]);
+  assert.equal(await adoptBackendRun(b), null);
+  assert.equal(b.looks, 1);
+  assert.deepEqual(b.sleeps, []);
+  assert.deepEqual(seen, [false], "only the initial call");
+  stop();
 });
 
-test("following stops when the run ends and another project's starts, or when the screen is left", async () => {
-  const b = backend([{ projectId: "p", lang: "en" }, { projectId: "q", lang: "pt" }]);
-  assert.equal(await followBackend("p", b, new AbortController().signal, () => {}), true);
-  assert.equal(b.looks, 2);
+test("the app root and the card can both adopt: one job, never a second poll", async () => {
+  const b = backend([{ projectId: "ad2", lang: "en" }, { projectId: "ad2", lang: "en" }, { projectId: "ad2", lang: "en" }, null, null, null]);
+  const [first, second] = await Promise.all([adoptBackendRun(b), adoptBackendRun(b)]);
+  assert.deepEqual([first?.projectId, second?.projectId], ["ad2", "ad2"]);
+  const job = runningJob<null, string>("ad2")!;
+  await job.job;
+  assert.equal(b.sleeps.length, 2, "one poll loop, not two");
+});
 
-  const left = new AbortController();
-  const forever = backend(Array(100).fill({ projectId: "p", lang: "en" }), () => left.abort());
-  assert.equal(await followBackend("p", forever, left.signal, () => {}), true);
-  assert.equal(forever.looks, 1, "no further look once the screen is gone");
+test("a job this page started is never replaced by an adopted one", async () => {
+  const d = deferred<string>();
+  const local = startJob("ad3", "en", () => d.promise);
+  const b = backend([{ projectId: "ad3", lang: "pt" }]);
+  assert.deepEqual(await adoptBackendRun(b), { projectId: "ad3", lang: "pt" });
+  assert.deepEqual(runningJob("ad3"), { job: local, info: "en" }, "the local job and its info stay");
+  assert.deepEqual(b.sleeps, [], "no polling for it");
+  d.resolve("done");
+  await local;
+});
+
+test("an adopted run of another project is counted but not this project's", async () => {
+  const b = backend([{ projectId: "ad4", lang: "en" }, null]);
+  await adoptBackendRun(b);
+  assert.equal(runningJob("ad5"), null);
+  assert.ok(runningJob("ad4"));
+  await runningJob<null, string>("ad4")!.job;
+});
+
+test("the adopted job ends when another project's run takes the slot", async () => {
+  const b = backend([{ projectId: "ad6", lang: "en" }, { projectId: "ad7", lang: "pt" }]);
+  await adoptBackendRun(b);
+  assert.equal(await runningJob<null, string>("ad6")!.job, null);
+  assert.equal(runningJob("ad6"), null);
+});
+
+test("a failing look rejects the adopted job and frees the project instead of showing 'Generating' for ever", async () => {
+  const seen: boolean[] = [];
+  const stop = watchRunning((r) => seen.push(r));
+  let calls = 0;
+  const b = {
+    running: async () => {
+      if (calls++ === 0) return { projectId: "ad8", lang: "en" };
+      throw new Error("ipc down");
+    },
+    sleep: async () => {},
+  };
+  await adoptBackendRun(b);
+  await assert.rejects(runningJob("ad8")!.job, /ipc down/);
+  assert.equal(runningJob("ad8"), null);
+  assert.deepEqual(seen, [false, true, false]);
+  stop();
 });
 
 test("watchRunning reports whether any job runs, now and on every change (D-029)", async () => {

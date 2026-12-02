@@ -688,7 +688,7 @@ mod tests {
         assert_eq!((meta.id.as_str(), meta.v), (S1, 2));
         assert_eq!(meta.file, format!("{p1}-{S1}.pdf"));
         assert_eq!((meta.bytes, meta.pages, meta.lang.as_str(), meta.fractions.clone()), (6, 3, "pt", None));
-        assert_eq!(list(data, &p1).unwrap(), [meta.clone()]);
+        assert_eq!(list(data, &p1).unwrap(), std::slice::from_ref(&meta));
         write_report(data, &p2, S1, b"%PDF-2", new_report("Outra - 2026-10-12.pdf")).unwrap();
         std::fs::write(data.join(format!("reports/{p1}-notes.txt")), b"not a report").unwrap();
 
@@ -758,7 +758,7 @@ mod tests {
         std::fs::create_dir(data.join(format!("reports/{p}-{S2}.pdf"))).unwrap();
         assert!(matches!(write_report(data, &p, S2, b"%PDF-2", new_report("x.pdf")), Err(CoreError::Io(_))));
         assert!(!data.join(format!("reports/{p}-{S2}.pdf.part")).exists());
-        assert_eq!(list(data, &p).unwrap(), [before.clone()]);
+        assert_eq!(list(data, &p).unwrap(), std::slice::from_ref(&before));
 
         // The metadata cannot be written (its name is a directory): the new PDF is removed again, and
         // nothing earlier is touched.

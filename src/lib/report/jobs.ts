@@ -42,31 +42,45 @@ export function runningJob<T, I>(projectId: string): { job: Promise<T>; info: I 
   return (running.get(projectId) as { job: Promise<T>; info: I } | undefined) ?? null;
 }
 
-/** What [`followBackend`] needs: the backend's run in progress, and a pause between two looks. */
+/** What [`adoptBackendRun`] needs: the backend's run in progress, and a pause between two looks. */
 export interface Backend<L> {
   running: () => Promise<{ projectId: string; lang: L } | null>;
   sleep: (ms: number) => Promise<void>;
 }
 
-/** How often a card that found a backend run asks again whether it has ended. */
+/** How often an adopted run asks the backend whether it has ended. */
 export const FOLLOW_INTERVAL_MS = 1000;
 
 /**
- * A run this page did not start (D-029): the page was reloaded while the backend went on with the
- * run (an Android activity recreated in a living process), so the in-flight job above is gone with
- * the old page, and so is the run's result. Calls `onStart` with the run's language if the
- * backend is generating this project's report, then waits until that run has ended (its result
- * is in the latest report) or `signal` aborts. Resolves to whether such a run was found. Another
- * project's run is not followed.
+ * A run this page did not start (D-029, D-030): the page was reloaded while the backend went on with
+ * the run (an Android activity recreated in a living process), so the in-flight job above is gone
+ * with the old page, and so is the run's result. Asks the backend once; if it is generating, the run
+ * is **registered here as a job** — `runningJob` finds it, `watchRunning` counts it (so Back on the
+ * Projects screen still sends the app to the background instead of ending the run) — and it settles
+ * to `null` when the backend has stopped generating that project (the result went to the old page:
+ * the history is where it shows). Does nothing when the backend is idle or a job of this page
+ * already holds that project, so the app root and the card can both call it. Resolves to the run it
+ * found, if any. The poll is the backend's own state, one look a second; a failed look rejects the
+ * job (and frees the project) rather than leaving "Generating…" on for good.
  */
-export async function followBackend<L>(projectId: string, backend: Backend<L>, signal: AbortSignal, onStart: (lang: L) => void): Promise<boolean> {
-  let run = await backend.running();
-  if (signal.aborted || run?.projectId !== projectId) return false;
-  onStart(run.lang);
-  while (run?.projectId === projectId && !signal.aborted) {
-    await backend.sleep(FOLLOW_INTERVAL_MS);
-    if (signal.aborted) break;
-    run = await backend.running();
-  }
-  return true;
+export async function adoptBackendRun<L>(backend: Backend<L>): Promise<{ projectId: string; lang: L } | null> {
+  const run = await backend.running();
+  if (!run) return null;
+  if (running.has(run.projectId)) return run; // this page's own job, or already adopted
+  const { projectId } = run;
+  const job: Promise<null> = (async () => {
+    let current: { projectId: string } | null = run;
+    while (current?.projectId === projectId) {
+      await backend.sleep(FOLLOW_INTERVAL_MS);
+      current = await backend.running();
+    }
+    return null;
+  })().finally(() => {
+    if (running.get(projectId)?.job === job) running.delete(projectId);
+    notify();
+  });
+  job.catch(() => {});
+  running.set(projectId, { job, info: run.lang });
+  notify();
+  return run;
 }

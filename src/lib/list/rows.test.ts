@@ -16,11 +16,17 @@ test("the filter keeps the rows of one fraction in their order; null keeps all",
   assert.deepEqual(filterRows(rows, ""), [rows[2]], "an empty code selects the rows without a fraction");
 });
 
-test("chips: the project's fractions first, then codes only the rows carry; no empty chip, no duplicates", () => {
-  assert.deepEqual(fractionChips(["A", "B"], rows), ["A", "B"]);
-  assert.deepEqual(fractionChips(["B"], rows), ["B", "A"], "A was deleted from the list but still has observations");
+test("chips: 'no fraction' first only when rows without one exist, then the project's fractions, then codes only the rows carry; no duplicates", () => {
+  assert.deepEqual(fractionChips(["A", "B"], rows), ["", "A", "B"]);
+  assert.deepEqual(fractionChips(["B"], rows), ["", "B", "A"], "A was deleted from the list but still has observations");
+  assert.deepEqual(fractionChips(["A", "B"], rows.filter((r) => r.fraction !== "")), ["A", "B"], "no blank rows, no blank chip");
   assert.deepEqual(fractionChips([], []), []);
   assert.deepEqual(fractionChips(["PC"], [{ fraction: "X" }, { fraction: "X" }]), ["PC", "X"]);
+  assert.deepEqual(fractionChips([], [{ fraction: "" }, { fraction: "" }]), [""]);
+});
+
+test("the blank chip filters to the rows without a fraction", () => {
+  assert.deepEqual(filterRows(rows, "").map((r) => r.id), ["3"]);
 });
 
 test("description start: one line, whitespace collapsed, cut with an ellipsis", () => {

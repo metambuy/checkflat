@@ -154,14 +154,18 @@ export interface TileInfo {
   manifest: TileManifest | null;
 }
 
-/** A project's latest report (`reports/<project>.json`, Sprint 6a, D-028). */
+/** One of a project's reports (`reports/<project>-<stamp>.json`, D-028, D-030). */
 export interface ReportInfo {
   v: number;
+  /** The report's id (the stamp of its file name); what Open, Share, Save and Delete take. */
+  id: string;
   /** The stored file's name (internal). */
   file: string;
-  /** What other apps show: "<project> - yyyy-mm-dd - PT.pdf". */
+  /** What other apps show: "<project> - <fractions> - yyyy-mm-dd - PT.pdf". */
   name: string;
   lang: "en" | "pt";
+  /** The fractions it includes (`""` = observations without a fraction); null = all of them. */
+  fractions: string[] | null;
   pages: number;
   bytes: number;
   /** UTC, RFC 3339: when it was generated. */
@@ -183,6 +187,11 @@ export interface ReportResult {
   compileMs: number;
   pdfMs: number;
   totalMs: number;
+}
+/** One line of the project screen's Fractions section (`""` = no fraction). */
+export interface FractionCount {
+  code: string;
+  count: number;
 }
 /** A report run in progress (`report_running`, D-029). */
 export interface RunningReport {
@@ -257,18 +266,22 @@ export const api = {
   writePlanTileManifest: (planId: string, manifest: TileManifest) => invoke<void>("write_plan_tile_manifest", { planId, manifest }),
   clearPlanTiles: (planId: string) => invoke<void>("clear_plan_tiles", { planId }),
   /** Writes the project's report PDF (one run at a time: `report_busy`). `timeZone`: IANA name of the device's zone; `utcOffsetMin`: its current offset (fallback). */
-  generateReport: (projectId: string, lang: "en" | "pt", timeZone: string, utcOffsetMin: number) =>
-    invoke<ReportResult>("generate_report", { projectId, lang, timeZone, utcOffsetMin }),
-  /** The project's latest report; null when there is none (or it was made before Sprint 6a). */
-  latestReport: (projectId: string) => invoke<ReportInfo | null>("latest_report", { projectId }),
+  generateReport: (projectId: string, lang: "en" | "pt", timeZone: string, utcOffsetMin: number, fractions: string[] | null) =>
+    invoke<ReportResult>("generate_report", { projectId, lang, timeZone, utcOffsetMin, fractions }),
+  /** The project's reports, newest first (D-030). */
+  listReports: (projectId: string) => invoke<ReportInfo[]>("list_reports", { projectId }),
+  /** Deletes a report: its PDF, metadata and share copies. */
+  deleteReport: (projectId: string, reportId: string) => invoke<void>("delete_report", { projectId, reportId }),
+  /** Open observations per fraction, "no fraction" (`""`) first when it has any (D-030). */
+  fractionSummary: (projectId: string) => invoke<FractionCount[]>("fraction_summary", { projectId }),
   /** The report run in progress, if any: a page reloaded during a run still sees it (D-029). */
   reportRunning: () => invoke<RunningReport | null>("report_running"),
-  /** Opens the latest report in a PDF viewer (Android) or the default PDF app (desktop) (`no_pdf_app`, `no_report`). */
-  openReport: (projectId: string) => invoke<void>("open_report", { projectId }),
-  /** Android: shares the latest report through the share sheet (`no_share_app`, `no_report`). */
-  shareReport: (projectId: string, title: string) => invoke<void>("share_report", { projectId, title }),
-  /** Desktop: "Save a copy…" — a save dialog, then a copy of the latest report; the saved file's name, or null when cancelled (`save_failed`, `no_report`). */
-  saveReportCopy: (projectId: string, title: string) => invoke<string | null>("save_report_copy", { projectId, title }),
+  /** Opens a report in a PDF viewer (Android) or the default PDF app (desktop) (`no_pdf_app`, `no_report`). */
+  openReport: (projectId: string, reportId: string) => invoke<void>("open_report", { projectId, reportId }),
+  /** Android: shares a report through the share sheet (`no_share_app`, `no_report`). */
+  shareReport: (projectId: string, reportId: string, title: string) => invoke<void>("share_report", { projectId, reportId, title }),
+  /** Desktop: "Save a copy…" — a save dialog, then a copy of the report; the saved file's name, or null when cancelled (`save_failed`, `no_report`). */
+  saveReportCopy: (projectId: string, reportId: string, title: string) => invoke<string | null>("save_report_copy", { projectId, reportId, title }),
   appVersion: () => invoke<AppVersion>("app_version"),
   /** Android: sends the app to the background as Home does (Back on the Projects screen during a report run, D-029). */
   appToBackground: () => invoke<void>("app_to_background"),

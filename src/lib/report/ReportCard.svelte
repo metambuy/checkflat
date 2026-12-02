@@ -1,41 +1,64 @@
 <script lang="ts">
-  // The report action on the project screen (Sprint 6a, D-028): language chosen at generation, an
-  // indeterminate "Generating report…" with the controls disabled, then the latest report (date,
-  // language, pages, size) with Open and Share on Android, Open and "Save a copy…" on desktop
-  // (Sprint 6b, D-029). The run outlives this component (`jobs.ts`), so leaving the screen and
-  // coming back shows it again; after a page reload the backend's run is followed instead.
+  // The report on the project screen (Sprint 6a, D-028; history and fraction selection since
+  // Sprint 7a, D-030). Generate: the language, the fractions to include (all by default) and a
+  // single "Generating report…" with the controls disabled; below, the history card lists every
+  // report until the user deletes it (`ReportHistory`). The run outlives this component
+  // (`jobs.ts`), so leaving the screen and coming back shows it again; after a page reload the
+  // backend's run is adopted as a job (`adoptRun`) and the history is read again when it ends.
   import { onMount } from "svelte";
-  import { api, asAppError, deviceTimeZone, utcOffsetMin, type AppError, type ReportInfo, type ReportResult } from "../api";
+  import { api, asAppError, deviceTimeZone, utcOffsetMin, type AppError, type FractionCount, type ReportInfo, type ReportResult } from "../api";
   import { lang, t, type Lang } from "../i18n.svelte";
-  import { isAndroid } from "../platform";
   import { devlog, SPIKES } from "../devlog";
-  import { formatDateTime, formatSize } from "./format";
-  import { followBackend, runningJob, startJob } from "./jobs";
+  import { adoptRun } from "./adopt";
+  import { runningJob, startJob } from "./jobs";
+  import { canGenerate, hasChoice, selectedCount, selectionArg, sync, toggle } from "./selection";
+  import ReportHistory from "./ReportHistory.svelte";
 
   let { projectId, onerror }: { projectId: string; onerror: (e: AppError) => void } = $props();
 
   let reportLang = $state<Lang>(lang());
   let generating = $state(false);
-  let latest = $state<ReportInfo | null>(null);
+  let reports = $state<ReportInfo[]>([]);
   let loaded = $state(false);
   let skippedPhotos = $state(0);
   /** Spike builds only (the D-026 measurement builds read the timings off the screen). */
   let timings = $state<string | null>(null);
-  /** Open/Share/Save in flight: the copy for the other app (or the save dialog) is open. */
-  let handing = $state(false);
-  /** Null until known: the buttons differ (Share on Android, Save a copy on desktop). */
-  let android = $state<boolean | null>(null);
-  /** The file name of the last "Save a copy…", until the next Generate. */
-  let savedName = $state<string | null>(null);
-  /** Aborted when the card goes: stops following a backend run. */
-  const left = new AbortController();
+  /** The Fractions summary the chips come from, and which of them are chosen. */
+  let summary = $state<FractionCount[]>([]);
+  let selected = $state<Set<string>>(new Set());
+  let summaryCodes: string[] | null = null;
 
-  function follow(job: Promise<ReportResult>) {
+  const choice = $derived(hasChoice(summary));
+  const arg = $derived(selectionArg(summary, selected));
+  const count = $derived(selectedCount(summary, selected));
+  const allOn = $derived(summary.length > 0 && summary.every((f) => selected.has(f.code)));
+
+  async function loadHistory() {
+    try {
+      reports = await api.listReports(projectId);
+    } catch (e) {
+      onerror(asAppError(e));
+    } finally {
+      loaded = true;
+    }
+  }
+
+  async function loadSummary() {
+    try {
+      summary = await api.fractionSummary(projectId);
+      selected = sync(summary, selected, summaryCodes);
+      summaryCodes = summary.map((f) => f.code);
+    } catch (e) {
+      onerror(asAppError(e));
+    }
+  }
+
+  /** A job of this page, or an adopted backend run (which settles to `null`). */
+  function follow(job: Promise<ReportResult | null>) {
     generating = true;
     job
       .then((r) => {
-        latest = r.report;
-        loaded = true;
+        if (!r) return;
         skippedPhotos = r.stats.skippedPhotos;
         const s = r.stats;
         const line = `report: ${r.report.pages} pages, ${r.report.bytes} B, total ${r.totalMs} ms · snapshots ${s.snapshotMs} ms · photos ${s.photoMs} ms · compile ${r.compileMs} ms · pdf ${r.pdfMs} ms · ${s.observations} obs · ${s.photos} photos · ${s.withoutSnapshot} without snapshot`;
@@ -43,73 +66,56 @@
         if (SPIKES) timings = line;
       })
       .catch((e) => onerror(asAppError(e)))
-      .finally(() => (generating = false));
-  }
-
-  /** A run this page did not start: the page was reloaded during it (D-029). */
-  function followReloaded() {
-    const backend = { running: api.reportRunning, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
-    followBackend<Lang>(projectId, backend, left.signal, (l) => {
-      reportLang = l;
-      generating = true;
-    })
-      .then(async (found) => {
-        if (!found || left.signal.aborted) return;
-        // Its result went to the old page; the latest report is where it shows.
-        latest = await api.latestReport(projectId);
-        loaded = true;
-      })
-      .catch((e) => onerror(asAppError(e)))
-      .finally(() => (generating = runningJob(projectId) !== null));
+      .finally(() => {
+        generating = runningJob(projectId) !== null;
+        void loadHistory();
+        void loadSummary();
+      });
   }
 
   onMount(() => {
-    void isAndroid().then((a) => (android = a));
-    const running = runningJob<ReportResult, Lang>(projectId);
-    if (running) {
-      reportLang = running.info;
-      follow(running.job);
-    } else {
-      followReloaded();
-    }
-    api
-      .latestReport(projectId)
-      .then((r) => {
-        if (!loaded) latest = r; // a run that finished first has the newer one
-        loaded = true;
-      })
-      .catch((e) => onerror(asAppError(e)));
-    return () => left.abort();
+    void (async () => {
+      // After a page reload the backend may be generating: adopt that run before looking.
+      try {
+        await adoptRun();
+      } catch (e) {
+        onerror(asAppError(e));
+      }
+      const running = runningJob<ReportResult | null, Lang>(projectId);
+      if (running) {
+        reportLang = running.info;
+        follow(running.job);
+      }
+      await Promise.all([loadHistory(), loadSummary()]);
+    })();
   });
 
   function generate() {
     skippedPhotos = 0;
     timings = null;
-    savedName = null;
     const l = reportLang;
-    follow(startJob(projectId, l, () => api.generateReport(projectId, l, deviceTimeZone(), utcOffsetMin())));
+    const fractions = arg;
+    follow(startJob<ReportResult | null, Lang>(projectId, l, () => api.generateReport(projectId, l, deviceTimeZone(), utcOffsetMin(), fractions)));
   }
 
-  async function hand(action: "open" | "share" | "save") {
-    handing = true;
-    try {
-      if (action === "open") await api.openReport(projectId);
-      else if (action === "share") await api.shareReport(projectId, t("report.share_title"));
-      else savedName = (await api.saveReportCopy(projectId, t("report.save_title"))) ?? savedName;
-    } catch (e) {
-      const err = asAppError(e);
-      if (err.code === "no_report") latest = null;
-      onerror(err);
-    } finally {
-      handing = false;
-    }
-  }
-
-  const pagesLabel = (n: number) => (n === 1 ? t("report.pages_one") : t("report.pages", { count: n }));
+  const chipLabel = (code: string) => (code === "" ? t("observations.no_fraction") : code);
+  const countLabel = (n: number) => (n === 1 ? t("observations.count_one") : t("observations.count", { count: n }));
 </script>
 
 <section class="card" aria-labelledby="report-heading">
   <h2 id="report-heading">{t("report.section")}</h2>
+  {#if choice}
+    <div class="fractions" role="group" aria-label={t("report.fractions_select")}>
+      <span class="muted label">{t("report.fractions_select")}</span>
+      <div class="chips">
+        <button type="button" class="chip" class:on={allOn} aria-pressed={allOn} disabled={generating} onclick={() => (selected = new Set(summary.map((f) => f.code)))}>{t("observations.all")}</button>
+        {#each summary as f (f.code)}
+          <button type="button" class="chip" class:on={selected.has(f.code)} aria-pressed={selected.has(f.code)} disabled={generating} onclick={() => (selected = toggle(summary, selected, f.code))}>{chipLabel(f.code)}</button>
+        {/each}
+      </div>
+      <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : countLabel(count)}</p>
+    </div>
+  {/if}
   <div class="row controls">
     <label class="lang">
       <span class="muted">{t("report.language")}</span>
@@ -118,7 +124,7 @@
         <option value="pt">{t("lang.pt")}</option>
       </select>
     </label>
-    <button class="primary" onclick={generate} disabled={generating}>{t("report.generate")}</button>
+    <button class="primary" onclick={generate} disabled={generating || !canGenerate(summary, selected)}>{t("report.generate")}</button>
   </div>
   {#if generating}
     <div class="progress" aria-live="polite">
@@ -126,42 +132,25 @@
       <span class="muted">{t("report.generating")}</span>
     </div>
   {/if}
-  {#if latest}
-    <p class="latest">
-      {t("report.latest", {
-        date: formatDateTime(new Date(latest.createdAt)),
-        lang: t(latest.lang === "pt" ? "lang.pt" : "lang.en"),
-        pages: pagesLabel(latest.pages),
-        size: formatSize(latest.bytes, lang()),
-      })}
-    </p>
-    {#if android !== null}
-      <div class="row">
-        <button onclick={() => hand("open")} disabled={generating || handing}>{t("report.open")}</button>
-        {#if android}
-          <button onclick={() => hand("share")} disabled={generating || handing}>{t("report.share")}</button>
-        {:else}
-          <button onclick={() => hand("save")} disabled={generating || handing}>{t("report.save_copy")}</button>
-        {/if}
-      </div>
-    {/if}
-    {#if savedName}<p class="muted saved">{t("report.saved", { name: savedName })}</p>{/if}
-  {:else if loaded && !generating}
-    <p class="muted">{t("report.none")}</p>
-  {/if}
   {#if skippedPhotos > 0}<p class="muted">{t("report.skipped_photos", { count: skippedPhotos })}</p>{/if}
   {#if timings}<p class="muted timings"><code>{timings}</code></p>{/if}
 </section>
+
+<ReportHistory {projectId} {reports} {loaded} busy={generating} onchanged={loadHistory} {onerror} />
 
 <style>
   h2 { margin-top: 0; }
   .controls { align-items: flex-end; }
   .lang { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
   .lang select { min-height: 44px; min-width: 4.5rem; }
+  .fractions { margin-bottom: 0.5rem; }
+  .label { display: block; margin-bottom: 0.25rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .chip { border-radius: 22px; max-width: 100%; overflow-wrap: anywhere; }
+  .chip.on { background: #143c78; color: #fff; border-color: #143c78; }
+  .count { margin: 0.4rem 0 0; }
   .progress { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.5rem; }
   progress { width: 100%; height: 6px; }
-  .latest { margin: 0.5rem 0; }
   .timings { word-break: break-all; }
-  .saved { overflow-wrap: anywhere; }
   .timings code { font-size: 11px; }
 </style>

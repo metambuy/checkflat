@@ -1,6 +1,7 @@
-//! The report action (Sprint 5; the latest report, Open and Share since Sprint 6a, D-028; Windows
-//! Open and Save a copy since Sprint 6b, D-029). The PDF and its metadata are written to `reports/`
-//! in the app data dir (`checkflat_core::reports`, one per project). Open and Share hand another
+//! The report action (Sprint 5; Open and Share since Sprint 6a, D-028; Windows Open and Save a copy
+//! since Sprint 6b, D-029; the history, fraction selection and Delete since Sprint 7a, D-030). The
+//! PDF and its metadata are written to `reports/` in the app data dir (`checkflat_core::reports`,
+//! every report kept until deleted). Open and Share hand another
 //! app a copy under the cache's `reports/` (the Android plugin; the default PDF app on desktop).
 //! Save a copy writes where the user chooses in a save dialog opened from here. The WebView never
 //! passes a path: every command takes the project id. The database lock is held only for
@@ -91,19 +92,28 @@ pub fn report_running() -> Option<Running> {
 }
 
 /// `lang`: `en` | `pt` (chosen at generation time); `time_zone`: the device's IANA zone name;
-/// `utc_offset_min`: its current offset, the fallback when the zone is unknown (D-024).
+/// `utc_offset_min`: its current offset, the fallback when the zone is unknown (D-024);
+/// `fractions`: the fractions to include (`""` = observations without one), `null` for all (D-030).
 #[tauri::command]
-pub async fn generate_report(app: AppHandle, project_id: String, lang: String, time_zone: String, utc_offset_min: i32) -> AppResult<ReportResult> {
+pub async fn generate_report(
+    app: AppHandle,
+    project_id: String,
+    lang: String,
+    time_zone: String,
+    utc_offset_min: i32,
+    fractions: Option<Vec<String>>,
+) -> AppResult<ReportResult> {
     let lang = Lang::parse(&lang);
     let _running = Generating::start(&project_id, lang.code())?;
     let started = Instant::now();
     let pid = project_id.clone();
-    let source = run_db_with(app.clone(), move |c, dir| report::collect(c, dir, &pid, lang, &time_zone, utc_offset_min)).await?;
+    let source = run_db_with(app.clone(), move |c, dir| report::collect(c, dir, &pid, lang, &time_zone, utc_offset_min, fractions.as_deref())).await?;
     // Read before `prepare` takes the source: the readable name and the metadata come from the
     // same instant as the cover's date (D-028).
     let new = NewReport {
-        name: reports::display_name(&source.project.name, &source.clock.iso_date(&source.created_at), lang.code()),
+        name: reports::display_name(&source.project.name, &source.fraction_names, &source.clock.iso_date(&source.created_at), lang.code()),
         lang: lang.code().to_string(),
+        fractions: source.fractions.clone(),
         pages: 0,
         created_at: source.created_at.clone(),
     };
@@ -137,10 +147,18 @@ pub async fn generate_report(app: AppHandle, project_id: String, lang: String, t
     Ok(result)
 }
 
-/// The project's latest report, or `None` (never generated, or generated before Sprint 6a).
+/// The project's reports, newest first (D-030).
 #[tauri::command]
-pub async fn latest_report(app: AppHandle, project_id: String) -> AppResult<Option<ReportMeta>> {
-    run_fs(app, move |dir| reports::latest(dir, &project_id)).await
+pub async fn list_reports(app: AppHandle, project_id: String) -> AppResult<Vec<ReportMeta>> {
+    run_fs(app, move |dir| reports::list(dir, &project_id)).await
+}
+
+/// Deletes one report: its PDF, its metadata and its share copies (D-030). The WebView passes ids,
+/// never paths. Deleting a report that is gone succeeds.
+#[tauri::command]
+pub async fn delete_report(app: AppHandle, project_id: String, report_id: String) -> AppResult<()> {
+    let root = share_root(&app)?;
+    run_fs(app, move |dir| reports::delete(dir, &root, &project_id, &report_id)).await
 }
 
 /// `<app cache>/reports`: the share copies (the plugin's FileProvider path `reports/`, D-028).
@@ -148,10 +166,10 @@ pub(crate) fn share_root(app: &AppHandle) -> AppResult<PathBuf> {
     Ok(app.path().app_cache_dir().map_err(AppError::internal)?.join("reports"))
 }
 
-/// The share copy of the project's latest report; `no_report` when there is none.
-async fn copy_for_sharing(app: &AppHandle, project_id: String) -> AppResult<String> {
+/// The share copy of one of the project's reports; `no_report` when there is none such.
+async fn copy_for_sharing(app: &AppHandle, project_id: String, report_id: String) -> AppResult<String> {
     let root = share_root(app)?;
-    let copy = run_fs(app.clone(), move |dir| reports::share_copy(dir, &project_id, &root)).await?;
+    let copy = run_fs(app.clone(), move |dir| reports::share_copy(dir, &project_id, &report_id, &root)).await?;
     let copy = copy.ok_or_else(|| AppError::new("no_report", "there is no report to open or share"))?;
     Ok(copy.to_string_lossy().into_owned())
 }
@@ -164,22 +182,22 @@ fn plugin_error(e: tauri_plugin_camera_capture::Error, no_app_code: &str) -> App
     }
 }
 
-/// Opens the project's latest report in a PDF viewer (Android) or the default PDF app (desktop);
+/// Opens one of the project's reports in a PDF viewer (Android) or the default PDF app (desktop);
 /// `no_pdf_app` when there is none.
 #[tauri::command]
-pub async fn open_report(app: AppHandle, project_id: String) -> AppResult<()> {
-    let path = copy_for_sharing(&app, project_id).await?;
+pub async fn open_report(app: AppHandle, project_id: String, report_id: String) -> AppResult<()> {
+    let path = copy_for_sharing(&app, project_id, report_id).await?;
     tauri::async_runtime::spawn_blocking(move || app.camera_capture().view_pdf(path))
         .await
         .map_err(AppError::internal)?
         .map_err(|e| plugin_error(e, "no_pdf_app"))
 }
 
-/// Shares the project's latest report through the system share sheet (Android); `title` is the
+/// Shares one of the project's reports through the system share sheet (Android); `title` is the
 /// sheet's title where the chooser shows one.
 #[tauri::command]
-pub async fn share_report(app: AppHandle, project_id: String, title: String) -> AppResult<()> {
-    let path = copy_for_sharing(&app, project_id).await?;
+pub async fn share_report(app: AppHandle, project_id: String, report_id: String, title: String) -> AppResult<()> {
+    let path = copy_for_sharing(&app, project_id, report_id).await?;
     tauri::async_runtime::spawn_blocking(move || app.camera_capture().share_pdf(path, title))
         .await
         .map_err(AppError::internal)?
@@ -187,28 +205,28 @@ pub async fn share_report(app: AppHandle, project_id: String, title: String) -> 
 }
 
 /// "Save a copy…" (Windows, D-029): a save dialog proposing the report's readable name in
-/// Documents, then a copy of the latest report to the chosen file. Returns the saved file's name,
+/// Documents, then a copy of that report to the chosen file. Returns the saved file's name,
 /// or `None` when the dialog is cancelled. The dialog asks before replacing a file. Its PDF filter
 /// is also the default extension, so a name typed without `.pdf` gets it, and the replace prompt
 /// sees the final name. A copy that cannot be written (the file held open by a PDF viewer, a
 /// read-only folder) is `save_failed`. `title` is the dialog's title. Desktop only: Android shares
 /// the report, and its card never offers this action.
 #[tauri::command]
-pub async fn save_report_copy(app: AppHandle, window: tauri::Window, project_id: String, title: String) -> AppResult<Option<String>> {
+pub async fn save_report_copy(app: AppHandle, window: tauri::Window, project_id: String, report_id: String, title: String) -> AppResult<Option<String>> {
     #[cfg(desktop)]
-    return save_report_copy_desktop(app, window, project_id, title).await;
+    return save_report_copy_desktop(app, window, project_id, report_id, title).await;
     #[cfg(mobile)]
     {
-        let _ = (app, window, project_id, title);
+        let _ = (app, window, project_id, report_id, title);
         Err(AppError::new("internal", "Save a copy is a desktop action; Android shares the report"))
     }
 }
 
 #[cfg(desktop)]
-async fn save_report_copy_desktop(app: AppHandle, window: tauri::Window, project_id: String, title: String) -> AppResult<Option<String>> {
+async fn save_report_copy_desktop(app: AppHandle, window: tauri::Window, project_id: String, report_id: String, title: String) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let pid = project_id.clone();
-    let meta = run_fs(app.clone(), move |dir| reports::latest(dir, &pid)).await?;
+    let (pid, rid) = (project_id.clone(), report_id.clone());
+    let meta = run_fs(app.clone(), move |dir| reports::get(dir, &pid, &rid)).await?;
     let meta = meta.ok_or_else(|| AppError::new("no_report", "there is no report to save"))?;
     let documents = app.path().document_dir().ok();
     let dialog = app.clone();
@@ -224,7 +242,7 @@ async fn save_report_copy_desktop(app: AppHandle, window: tauri::Window, project
     let Some(picked) = picked else { return Ok(None) };
     let dest = picked.into_path().map_err(|e| AppError::new("save_failed", e.to_string()))?;
     let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let saved = run_fs(app, move |dir| reports::save_copy(dir, &project_id, &dest)).await;
+    let saved = run_fs(app, move |dir| reports::save_copy(dir, &project_id, &report_id, &dest)).await;
     match saved {
         Ok(Some(_)) => Ok(Some(name)),
         Ok(None) => Err(AppError::new("no_report", "there is no report to save")),
