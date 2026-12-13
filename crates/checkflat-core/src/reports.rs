@@ -5,9 +5,9 @@
 //! Layout under the app data dir: `reports/<project_id>-<stamp>.pdf` and its metadata
 //! `reports/<project_id>-<stamp>.json` ([`ReportMeta`]), outside `projects/` and `tmp/`; the stamp
 //! is the report's id. Every report is kept until the user deletes it ([`delete`]) or its project
-//! goes. The startup sweep removes the files of projects that no longer exist, the leftovers of an
-//! interrupted generation and converts the single `reports/<project_id>.json` of v0.1
-//! ([`sweep_orphans`]).
+//! goes. The startup sweep quarantines the files of projects that no longer exist and the leftovers
+//! of an interrupted generation, and converts the single `reports/<project_id>.json` of v0.1
+//! ([`sweep_orphans`]); it never removes a report whose metadata it cannot read.
 //!
 //! Open/Share hand another app a **copy** under the app cache dir,
 //! `<cache>/reports/<project_id>/<stamp>/<readable name>` ([`share_copy`]): Tauri's data dir on
@@ -379,8 +379,8 @@ pub fn save_copy(data_dir: &Path, project_id: &str, report_id: &str, dest: &Path
 
 /// Deletes one report: its metadata first (so it is gone from the history at once, and a failure
 /// leaves the report whole), then the PDF, then its share-copy folder. A PDF or copy that cannot be
-/// removed (held open by a viewer on Windows) is logged and left: the startup sweep removes a PDF
-/// without metadata, and the age purge a held share copy. Deleting a report that is not there
+/// removed (held open by a viewer on Windows) is logged and left: the startup sweep quarantines a
+/// PDF without metadata, and the age purge removes a held share copy. Deleting a report that is not there
 /// succeeds.
 pub fn delete(data_dir: &Path, share_root: &Path, project_id: &str, report_id: &str) -> Result<()> {
     check_id(project_id)?;
@@ -479,77 +479,169 @@ fn owner_of(name: &str) -> Option<&str> {
     (ids::is_id(id) && (report || legacy)).then_some(id)
 }
 
+/// What the sweep may do with a report's metadata file and the PDF it names (D-030, review of PR #11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetaState {
+    /// Whole and matching its PDF: the report is in the history.
+    Valid,
+    /// Readable, this version, its own PDF, but that PDF is missing or has another size: an
+    /// interrupted generation or a torn write. Its files go to the quarantine.
+    Orphan,
+    /// Could not be read now, does not parse, has another version (a newer build rolled back) or
+    /// names something else: kept with its PDF, and logged. Never judged from a failed read.
+    Keep,
+}
+
+/// The size of the regular file at `pdf`: `Ok(None)` when there is none, `Err` for anything else
+/// (a failed stat, a directory or a symlink in its place), which the sweep never acts on.
+fn pdf_len(pdf: &Path) -> std::result::Result<Option<u64>, String> {
+    match std::fs::symlink_metadata(pdf) {
+        Ok(m) if m.file_type().is_file() => Ok(Some(m.len())),
+        Ok(_) => Err("not a regular file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// How the sweep treats `reports/<project_id>-<stamp>.json`. Unlike [`read_meta`] (the history
+/// shows only whole reports), only a metadata file that is fully readable and points at a missing or
+/// different-size PDF is an orphan; every other doubt keeps the files.
+fn meta_state(root: &Path, project_id: &str, stamp: &str, warnings: &mut Vec<String>) -> MetaState {
+    let rel = format!("{REPORTS_DIR}/{project_id}-{stamp}{META_EXT}");
+    let mut keep = |why: String| {
+        log::warn!("sweep kept {rel} and its PDF: {why}");
+        warnings.push(format!("kept {rel}: {why}"));
+        MetaState::Keep
+    };
+    let raw = match std::fs::read(root.join(&rel)) {
+        Ok(raw) => raw,
+        Err(e) => return keep(format!("unreadable ({e})")),
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(e) => return keep(format!("does not parse ({e})")),
+    };
+    if value.get("v").and_then(|v| v.as_u64()) != Some(u64::from(META_VERSION)) {
+        return keep(format!("version {} (this build reads {META_VERSION})", value.get("v").map_or("none".into(), |v| v.to_string())));
+    }
+    let meta: ReportMeta = match serde_json::from_value(value) {
+        Ok(m) => m,
+        Err(e) => return keep(format!("does not parse ({e})")),
+    };
+    if meta.id != stamp || stamp_in(project_id, &meta.file) != Some(stamp) || !is_safe_name(&meta.name) {
+        return keep("names another file or an unsafe name".into());
+    }
+    match pdf_len(&root.join(REPORTS_DIR).join(&meta.file)) {
+        Ok(Some(len)) if len == meta.bytes => MetaState::Valid,
+        Ok(_) => MetaState::Orphan,
+        Err(e) => keep(format!("its PDF cannot be checked ({e})")),
+    }
+}
+
+/// What became of v0.1's `reports/<project_id>.json` ([`convert_legacy`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Legacy {
+    /// Converted to the per-report file of its PDF and removed.
+    Converted,
+    /// Left in place for a later start, with its PDF: the conversion failed, or the file could not
+    /// be read or understood now. `None` when the file did not say which PDF is its own: then no
+    /// metadata-less PDF of that project is touched.
+    Kept(Option<String>),
+    /// Readable, but its PDF is missing or has another size: an orphan like [`MetaState::Orphan`].
+    Orphan,
+}
+
 /// Converts v0.1's `reports/<project_id>.json` into the per-report file of the PDF it names, with
 /// every fraction (`None`: those reports held everything), and removes it. The new file exists
 /// (whole, through [`write_via_part`]) before the old one goes, so a kill in between loses nothing
-/// and the next start finishes the job. An unusable old file (garbled, a foreign or missing PDF, a
-/// size that does not match) is removed: its PDF then counts as a leftover, as before. Returns the
-/// report the file named, if any.
-fn convert_legacy(root: &Path, project_id: &str) -> Option<String> {
+/// and the next start finishes the job. If the new file cannot be written, or the old one cannot be
+/// read or understood, both the old file and its PDF stay ([`Legacy::Kept`]) and the next start
+/// tries again: the sweep never removes the client's v0.1 report because of a failed write or read.
+fn convert_legacy(root: &Path, project_id: &str, warnings: &mut Vec<String>) -> Legacy {
+    let rel = format!("{REPORTS_DIR}/{project_id}{META_EXT}");
     let legacy = legacy_meta_file(project_id).resolve(root);
-    let parsed = std::fs::read(&legacy).ok().and_then(|raw| serde_json::from_slice::<LegacyMeta>(&raw).ok());
-    let usable = parsed.and_then(|m| {
-        let stamp = stamp_in(project_id, &m.file)?.to_string();
-        let pdf = root.join(REPORTS_DIR).join(&m.file);
-        let whole = std::fs::symlink_metadata(&pdf).is_ok_and(|f| f.file_type().is_file() && f.len() == m.bytes);
-        (m.v == LEGACY_META_VERSION && is_safe_name(&m.name) && whole).then_some((stamp, m))
-    });
-    let mut converted = None;
-    if let Some((stamp, m)) = usable {
-        let dest = meta_file(project_id, &stamp).resolve(root);
-        let meta = ReportMeta {
-            v: META_VERSION,
-            id: stamp.clone(),
-            file: m.file,
-            name: m.name,
-            lang: m.lang,
-            fractions: None,
-            pages: m.pages,
-            bytes: m.bytes,
-            created_at: m.created_at,
-        };
-        let written = serde_json::to_vec_pretty(&meta)
+    let mut kept = |stamp: Option<String>, why: String| {
+        log::warn!("sweep kept {rel}: {why}");
+        warnings.push(format!("kept {rel}: {why}"));
+        Legacy::Kept(stamp)
+    };
+    let raw = match std::fs::read(&legacy) {
+        Ok(raw) => raw,
+        Err(e) => return kept(None, format!("unreadable ({e})")),
+    };
+    let m: LegacyMeta = match serde_json::from_slice(&raw) {
+        Ok(m) => m,
+        Err(e) => return kept(None, format!("does not parse ({e})")),
+    };
+    let Some(stamp) = stamp_in(project_id, &m.file).map(str::to_string) else {
+        return kept(None, "names another file".into());
+    };
+    if m.v != LEGACY_META_VERSION || !is_safe_name(&m.name) {
+        return kept(Some(stamp), format!("version {} or an unsafe name", m.v));
+    }
+    match pdf_len(&root.join(REPORTS_DIR).join(&m.file)) {
+        Ok(Some(len)) if len == m.bytes => {}
+        Ok(_) => return Legacy::Orphan,
+        Err(e) => return kept(Some(stamp), format!("its PDF cannot be checked ({e})")),
+    }
+    let dest = meta_file(project_id, &stamp).resolve(root);
+    let meta = ReportMeta {
+        v: META_VERSION,
+        id: stamp.clone(),
+        file: m.file,
+        name: m.name,
+        lang: m.lang,
+        fractions: None,
+        pages: m.pages,
+        bytes: m.bytes,
+        created_at: m.created_at,
+    };
+    // A real file there is this conversion's own, from a start killed before the removal below.
+    let written = if is_real_file(&dest) {
+        Ok(())
+    } else {
+        serde_json::to_vec_pretty(&meta)
             .map_err(std::io::Error::other)
-            .and_then(|json| if dest.exists() { Ok(()) } else { write_via_part(&dest, &part_of(&dest).map_err(std::io::Error::other)?, |f| f.write_all(&json)) });
-        match written {
-            Ok(()) => converted = Some(stamp),
-            Err(e) => {
-                log::warn!("could not convert the report metadata of {project_id}: {e}");
-                return None; // keep the old file; the next start tries again
-            }
-        }
+            .and_then(|json| write_via_part(&dest, &part_of(&dest).map_err(std::io::Error::other)?, |f| f.write_all(&json)))
+    };
+    if let Err(e) = written {
+        let why = format!("could not write {REPORTS_DIR}/{project_id}-{stamp}{META_EXT} ({e}); the next start tries again");
+        return kept(Some(stamp), why);
     }
     if let Err(e) = std::fs::remove_file(&legacy) {
-        log::warn!("could not remove the old report metadata of {project_id}: {e}");
-    } else if converted.is_none() {
-        log::warn!("removed unusable report metadata of {project_id}");
+        log::warn!("could not remove the converted {rel}: {e}");
     }
-    converted
+    Legacy::Converted
 }
 
-/// Startup sweep step (called by [`crate::paths::sweep_orphans`]). It removes:
+/// Startup sweep step (called by [`crate::paths::sweep_orphans`]). Every report is kept until the
+/// user deletes it or its project goes (D-030), so the sweep only **quarantines** (moves to
+/// `projects/.trash/<project_id>-<stamp>/reports/`, purged after 7 days like every quarantine entry,
+/// D-010), never removes, and only:
 /// - the report files of projects that no longer exist;
-/// - for live projects, the leftovers of an interrupted generation (D-029, D-030): part files,
-///   PDFs no usable metadata of their own names (a kill between the PDF's rename and the
-///   metadata's), and metadata whose PDF is missing or the wrong size.
+/// - for live projects, the leftovers of an interrupted generation (D-029, D-030): part files; a PDF
+///   with no metadata file at all (a kill between the PDF's rename and the metadata's, or a PDF a
+///   viewer held when the user deleted its report on Windows); metadata whose PDF is missing or has
+///   another size, with that PDF.
 ///
-/// and, for live projects, it first converts v0.1's single metadata file ([`convert_legacy`]).
-/// No report can be in progress meanwhile: the sweep runs at startup, before any command is served.
-/// Reports are derived and can be generated again, so they are removed rather than quarantined.
-/// Regular files only, inside the data dir (`root` is the canonical data dir).
-pub(crate) fn sweep_orphans(root: &Path, live: &HashSet<String>, report: &mut SweepReport) {
+/// Metadata that cannot be read now, does not parse, has another version or names another file is
+/// kept with its PDF and logged ([`meta_state`]). For live projects it first converts v0.1's single
+/// metadata file ([`convert_legacy`]); a PDF that file names stays while the file does. No report
+/// can be in progress meanwhile: the sweep runs at startup, before any command is served. Regular
+/// files only, inside the data dir (`root` is the canonical data dir).
+pub(crate) fn sweep_orphans(root: &Path, live: &HashSet<String>, trash_root: &Path, sweep_stamp: &str, report: &mut SweepReport) {
     let Ok(entries) = std::fs::read_dir(root.join(REPORTS_DIR)) else { return };
     let files: Vec<(String, PathBuf)> = entries.flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), f.path())).collect();
-    // v0.1's one metadata file per live project, converted before anything is judged a leftover.
+    // v0.1's one metadata file per live project, converted before anything is judged.
+    let mut legacy: HashMap<String, Legacy> = HashMap::new();
     for (name, p) in &files {
         if let Some(owner) = owner_of(name).filter(|o| live.contains(*o) && name.as_str() == format!("{o}{META_EXT}")) {
             if is_real_file(p) {
-                convert_legacy(root, owner);
+                legacy.insert(owner.to_string(), convert_legacy(root, owner, &mut report.warnings));
             }
         }
     }
-    // Live project → the reports its metadata describes.
-    let mut valid: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut states: HashMap<(String, String), MetaState> = HashMap::new();
     for (name, p) in &files {
         let Some(owner) = owner_of(name) else { continue };
         let contained = p.canonicalize().map(|c| c.starts_with(root)).unwrap_or(false);
@@ -557,22 +649,40 @@ pub(crate) fn sweep_orphans(root: &Path, live: &HashSet<String>, report: &mut Sw
             continue;
         }
         if live.contains(owner) {
-            let keep = valid
-                .entry(owner.to_string())
-                .or_insert_with(|| list(root, owner).unwrap_or_default().into_iter().map(|m| m.id).collect());
-            let stamp = name.strip_prefix(owner).and_then(|r| r.strip_prefix('-')).and_then(|r| {
-                r.strip_suffix(".pdf").or_else(|| r.strip_suffix(META_EXT))
-            });
-            let leftover = name.ends_with(".part") || stamp.is_some_and(|s| !keep.contains(s));
-            if !leftover {
+            let orphan = if name.ends_with(".part") {
+                true
+            } else if name.as_str() == format!("{owner}{META_EXT}") {
+                legacy.get(owner) == Some(&Legacy::Orphan)
+            } else {
+                let rest = &name[owner.len() + 1..];
+                let (stamp, is_pdf) = match rest.strip_suffix(".pdf") {
+                    Some(s) => (s, true),
+                    None => (rest.strip_suffix(META_EXT).unwrap_or(rest), false),
+                };
+                let state = *states.entry((owner.to_string(), stamp.to_string())).or_insert_with(|| {
+                    let meta = root.join(REPORTS_DIR).join(format!("{owner}-{stamp}{META_EXT}"));
+                    match std::fs::symlink_metadata(&meta) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MetaState::Orphan,
+                        _ if !is_stamp(stamp) => MetaState::Keep,
+                        _ => meta_state(root, owner, stamp, &mut report.warnings),
+                    }
+                });
+                // A PDF without metadata of its own may still be v0.1's, named by the old file
+                // that could not be converted this time.
+                let legacy_pdf = is_pdf
+                    && match legacy.get(owner) {
+                        Some(Legacy::Kept(Some(s))) => s == stamp,
+                        Some(Legacy::Kept(None)) => true,
+                        _ => false,
+                    };
+                state == MetaState::Orphan && !legacy_pdf
+            };
+            if !orphan {
                 continue;
             }
         }
-        let rel = format!("{REPORTS_DIR}/{name}");
-        match std::fs::remove_file(p) {
-            Ok(()) => report.removed.push(rel),
-            Err(e) => report.warnings.push(format!("could not remove {rel}: {e}")),
-        }
+        let dest = trash_root.join(format!("{owner}-{sweep_stamp}")).join(REPORTS_DIR).join(name);
+        crate::paths::quarantine(p, &dest, &format!("{REPORTS_DIR}/{name}"), report);
     }
 }
 
@@ -613,6 +723,26 @@ mod tests {
 
     fn all(c: &[&str]) -> Vec<String> {
         c.iter().map(|s| s.to_string()).collect()
+    }
+
+    const SWEEP: &str = "20261213T090000000Z";
+
+    /// The report sweep as the startup sweep runs it: quarantine under `projects/.trash/`.
+    fn sweep(root: &Path, live: &HashSet<String>) -> SweepReport {
+        let mut report = SweepReport::default();
+        sweep_orphans(root, live, &root.join("projects/.trash"), SWEEP, &mut report);
+        report
+    }
+
+    /// Where the sweep quarantines `reports/<name>` of project `p`.
+    fn trashed(root: &Path, p: &str, name: &str) -> PathBuf {
+        root.join(format!("projects/.trash/{p}-{SWEEP}/reports/{name}"))
+    }
+
+    fn sorted(v: &[String]) -> Vec<String> {
+        let mut v = v.to_vec();
+        v.sort();
+        v
     }
 
     #[test]
@@ -1097,7 +1227,7 @@ mod tests {
     }
 
     /// Windows: deleting a report whose PDF a viewer holds. It leaves the history at once; the PDF
-    /// that cannot go is a metadata-less leftover the next sweep removes.
+    /// that cannot go is a metadata-less leftover the next sweep quarantines.
     #[test]
     fn delete_with_the_pdf_held_open_still_leaves_the_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -1112,11 +1242,12 @@ mod tests {
         assert_eq!(pdf.exists(), HELD_BLOCKS);
         assert_eq!(copy.exists(), HELD_BLOCKS);
         drop((held, held_copy));
-        let mut report = SweepReport::default();
         let live: HashSet<String> = [p.clone()].into();
         // The sweep takes the canonical data dir (on Windows the `\\?\` form).
-        sweep_orphans(&data.canonicalize().unwrap(), &live, &mut report);
+        let root = data.canonicalize().unwrap();
+        sweep(&root, &live);
         assert!(!pdf.exists(), "the leftover PDF goes with the next sweep");
+        assert_eq!(trashed(&root, &p, &format!("{p}-{S1}.pdf")).exists(), HELD_BLOCKS, "a held PDF goes into the quarantine");
     }
 
     #[test]
@@ -1175,9 +1306,8 @@ mod tests {
         std::fs::write(root.join("reports").join(&pdf), b"%PDF-v01").unwrap();
         std::fs::write(root.join(format!("reports/{p}.json")), legacy_json(&pdf, 8, "Obra - 2026-10-22 - EN.pdf")).unwrap();
         let live: HashSet<String> = [p.clone()].into();
-        let mut report = SweepReport::default();
-        sweep_orphans(&root, &live, &mut report);
-        assert!(report.removed.is_empty() && report.warnings.is_empty(), "{report:?}");
+        let report = sweep(&root, &live);
+        assert_eq!(report, SweepReport::default(), "nothing quarantined, removed or warned");
         assert_eq!(names(&root.join("reports")), [format!("{p}-{S1}.json"), pdf.clone()], "the old file is gone, the new one is there");
         let m = list(&root, &p).unwrap();
         assert_eq!(m.len(), 1);
@@ -1185,43 +1315,89 @@ mod tests {
         assert_eq!(m[0].name, "Obra - 2026-10-22 - EN.pdf");
         assert_eq!(m[0].created_at, "2026-10-22T10:00:00.000Z");
         // A second sweep changes nothing.
-        let mut again = SweepReport::default();
-        sweep_orphans(&root, &live, &mut again);
-        assert!(again.removed.is_empty());
+        assert_eq!(sweep(&root, &live), SweepReport::default());
         assert_eq!(list(&root, &p).unwrap(), m);
 
         // A kill between writing the new file and removing the old one: the next start finishes.
         std::fs::write(root.join(format!("reports/{p}.json")), legacy_json(&pdf, 8, "Obra - 2026-10-22 - EN.pdf")).unwrap();
-        sweep_orphans(&root, &live, &mut SweepReport::default());
+        sweep(&root, &live);
         assert_eq!(names(&root.join("reports")), [format!("{p}-{S1}.json"), pdf]);
         assert_eq!(list(&root, &p).unwrap(), m);
     }
 
+    /// Review of PR #11, finding 1: a conversion whose new file cannot be written keeps the v0.1
+    /// metadata **and its PDF** (before the fix the same sweep removed the PDF as a leftover, and the
+    /// next start the metadata), and the next start converts it.
     #[test]
-    fn an_unusable_v01_metadata_is_removed_and_its_pdf_goes_as_a_leftover() {
+    fn a_failed_conversion_keeps_the_v01_report_for_the_next_start() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("reports")).unwrap();
+        let r = root.join("reports");
+        std::fs::create_dir_all(&r).unwrap();
+        let p = ids::new_id();
+        let pdf = format!("{p}-{S1}.pdf");
+        let legacy = format!("{p}.json");
+        std::fs::write(r.join(&pdf), b"%PDF-v01").unwrap();
+        std::fs::write(r.join(&legacy), legacy_json(&pdf, 8, "Obra - 2026-10-22 - EN.pdf")).unwrap();
+        // The new metadata's part file cannot be created: a directory stands in its place (a full
+        // disk or an antivirus lock fails the same write on a device).
+        let blocker = r.join(format!("{p}-{S1}.json.part"));
+        std::fs::create_dir(&blocker).unwrap();
+        let live: HashSet<String> = [p.clone()].into();
+
+        let report = sweep(&root, &live);
+        assert!(report.quarantined.is_empty() && report.removed.is_empty(), "{report:?}");
+        assert!(report.warnings.iter().any(|w| w.contains(&legacy) && w.contains("tries again")), "{report:?}");
+        assert!(r.join(&pdf).exists(), "the PDF stays");
+        assert!(r.join(&legacy).exists(), "the v0.1 metadata stays");
+        assert!(list(&root, &p).unwrap().is_empty(), "not in the history yet");
+        // Another start that still cannot write changes nothing either.
+        sweep(&root, &live);
+        assert!(r.join(&pdf).exists() && r.join(&legacy).exists());
+
+        // Writes work again: the next start converts it.
+        std::fs::remove_dir(&blocker).unwrap();
+        assert_eq!(sweep(&root, &live), SweepReport::default());
+        assert_eq!(names(&r), [format!("{p}-{S1}.json"), pdf]);
+        let m = list(&root, &p).unwrap();
+        assert_eq!((m.len(), m[0].id.as_str(), m[0].bytes, m[0].fractions.clone()), (1, S1, 8, None));
+    }
+
+    /// v0.1 metadata the sweep cannot use. Readable but pointing at a missing PDF or one of another
+    /// size: an orphan, quarantined with that PDF. Not parseable, or naming another file: kept, with
+    /// the project's metadata-less PDF.
+    #[test]
+    fn an_unusable_v01_metadata_is_kept_or_quarantined_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let r = root.join("reports");
+        std::fs::create_dir_all(&r).unwrap();
         let live_ids: Vec<String> = (0..4).map(|_| ids::new_id()).collect();
         let live: HashSet<String> = live_ids.iter().cloned().collect();
         let (garbled, wrong_size, foreign, missing) = (&live_ids[0], &live_ids[1], &live_ids[2], &live_ids[3]);
-        std::fs::write(root.join(format!("reports/{garbled}.json")), b"{ nope").unwrap();
-        std::fs::write(root.join(format!("reports/{garbled}-{S1}.pdf")), b"%PDF").unwrap();
-        std::fs::write(root.join(format!("reports/{wrong_size}.json")), legacy_json(&format!("{wrong_size}-{S1}.pdf"), 99, "x - 2026-10-22 - EN.pdf")).unwrap();
-        std::fs::write(root.join(format!("reports/{wrong_size}-{S1}.pdf")), b"%PDF").unwrap();
-        std::fs::write(root.join(format!("reports/{foreign}.json")), legacy_json("../checkflat.db", 4, "x - 2026-10-22 - EN.pdf")).unwrap();
-        std::fs::write(root.join(format!("reports/{missing}.json")), legacy_json(&format!("{missing}-{S1}.pdf"), 4, "x - 2026-10-22 - EN.pdf")).unwrap();
-        let mut report = SweepReport::default();
-        sweep_orphans(&root, &live, &mut report);
-        assert_eq!(names(&root.join("reports")), Vec::<String>::new(), "{report:?}");
+        std::fs::write(r.join(format!("{garbled}.json")), b"{ nope").unwrap();
+        std::fs::write(r.join(format!("{garbled}-{S1}.pdf")), b"%PDF").unwrap();
+        std::fs::write(r.join(format!("{wrong_size}.json")), legacy_json(&format!("{wrong_size}-{S1}.pdf"), 99, "x - 2026-10-22 - EN.pdf")).unwrap();
+        std::fs::write(r.join(format!("{wrong_size}-{S1}.pdf")), b"%PDF").unwrap();
+        std::fs::write(r.join(format!("{foreign}.json")), legacy_json("../checkflat.db", 4, "x - 2026-10-22 - EN.pdf")).unwrap();
+        std::fs::write(r.join(format!("{missing}.json")), legacy_json(&format!("{missing}-{S1}.pdf"), 4, "x - 2026-10-22 - EN.pdf")).unwrap();
+
+        let report = sweep(&root, &live);
+        assert!(report.removed.is_empty(), "{report:?}");
+        let expected = [format!("{wrong_size}.json"), format!("{wrong_size}-{S1}.pdf"), format!("{missing}.json")];
+        assert_eq!(sorted(&report.quarantined), sorted(&expected.iter().map(|n| format!("reports/{n}")).collect::<Vec<_>>()));
+        assert!(trashed(&root, wrong_size, &format!("{wrong_size}-{S1}.pdf")).exists());
+        assert!(trashed(&root, missing, &format!("{missing}.json")).exists());
+        assert_eq!(names(&r), sorted(&[format!("{garbled}-{S1}.pdf"), format!("{garbled}.json"), format!("{foreign}.json")]));
+        assert_eq!(report.warnings.len(), 2, "{report:?}");
         for id in &live_ids {
             assert!(list(&root, id).unwrap().is_empty());
         }
     }
 
-    /// D-029/D-030: what an interrupted generation leaves, per live project.
+    /// D-029/D-030: what an interrupted generation leaves, per live project, goes to the quarantine.
     #[test]
-    fn the_sweep_removes_leftovers_and_keeps_every_whole_report() {
+    fn the_sweep_quarantines_leftovers_and_keeps_every_whole_report() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let p = ids::new_id();
@@ -1237,6 +1413,9 @@ mod tests {
         for name in &leftovers {
             std::fs::write(r.join(name), b"x").unwrap();
         }
+        // The metadata without its PDF must be readable to be judged an orphan.
+        let lost = ReportMeta { v: 2, id: "20261012T140000000Z".into(), file: format!("{p}-20261012T140000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, bytes: 4, created_at: "x".into() };
+        std::fs::write(r.join(&leftovers[3]), serde_json::to_vec(&lost).unwrap()).unwrap();
         // Metadata whose PDF has another size is a leftover too (a torn write).
         std::fs::write(r.join(format!("{p}-20261012T150000000Z.pdf")), b"%PDF").unwrap();
         let torn = ReportMeta { v: 2, id: "20261012T150000000Z".into(), file: format!("{p}-20261012T150000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, bytes: 99, created_at: "x".into() };
@@ -1244,14 +1423,80 @@ mod tests {
         std::fs::write(r.join(format!("{p}-notes.txt")), b"not a report").unwrap();
 
         let live: HashSet<String> = [p.clone()].into();
-        let mut report = SweepReport::default();
-        sweep_orphans(&root, &live, &mut report);
-        let mut got = report.removed.clone();
-        got.sort();
-        let mut expected: Vec<String> = leftovers.iter().cloned().chain([format!("{p}-20261012T150000000Z.pdf"), format!("{p}-20261012T150000000Z.json")]).map(|n| format!("reports/{n}")).collect();
-        expected.sort();
-        assert_eq!(got, expected);
+        let report = sweep(&root, &live);
+        let expected: Vec<String> = leftovers.iter().cloned().chain([format!("{p}-20261012T150000000Z.pdf"), format!("{p}-20261012T150000000Z.json")]).collect();
+        assert_eq!(sorted(&report.quarantined), sorted(&expected.iter().map(|n| format!("reports/{n}")).collect::<Vec<_>>()));
+        assert!(report.removed.is_empty() && report.warnings.is_empty(), "{report:?}");
+        for name in &expected {
+            assert!(trashed(&root, &p, name).exists(), "{name} in the quarantine");
+        }
         assert_eq!(list(&root, &p).unwrap().len(), 2, "both whole reports stay");
         assert!(r.join(format!("{p}-notes.txt")).exists());
+    }
+
+    /// Review of PR #11, finding 2: metadata the sweep cannot read now, cannot parse, of another
+    /// version (a newer build rolled back) or naming another file is kept **with its PDF**, and
+    /// logged; before the fix the sweep removed both. Even when that PDF is missing: the sweep does
+    /// not judge what it cannot read.
+    #[test]
+    fn metadata_the_sweep_cannot_read_or_understand_is_kept_with_its_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let r = root.join("reports");
+        let p = ids::new_id();
+        let stamps: Vec<String> = (0..6).map(|i| format!("20261012T1{i}0000000Z")).collect();
+        for s in &stamps {
+            write_report(&root, &p, s, b"%PDF-1", new_report("Obra - 2026-10-22 - PT.pdf")).unwrap();
+        }
+        let meta = |s: &str| r.join(format!("{p}-{s}.json"));
+        let pdf = |s: &str| r.join(format!("{p}-{s}.pdf"));
+        let v2: serde_json::Value = serde_json::from_slice(&std::fs::read(meta(&stamps[0])).unwrap()).unwrap();
+        // 0: held so that it cannot be read (Windows: a scanner's exclusive open; Unix: no read
+        //    permission). 1: does not parse. 2: version 3 with a new field. 3: version 3 whose PDF is
+        //    missing. 4: names another report's PDF. 5: untouched.
+        std::fs::write(meta(&stamps[1]), b"{ \"v\": 2, \"id\": ").unwrap();
+        let mut v3 = v2.clone();
+        v3["v"] = 3.into();
+        v3["id"] = stamps[2].clone().into();
+        v3["file"] = format!("{p}-{}.pdf", stamps[2]).into();
+        v3["visit"] = "x".into();
+        std::fs::write(meta(&stamps[2]), serde_json::to_vec(&v3).unwrap()).unwrap();
+        v3["id"] = stamps[3].clone().into();
+        v3["file"] = format!("{p}-{}.pdf", stamps[3]).into();
+        std::fs::write(meta(&stamps[3]), serde_json::to_vec(&v3).unwrap()).unwrap();
+        std::fs::remove_file(pdf(&stamps[3])).unwrap();
+        let mut other = v2.clone();
+        other["id"] = stamps[4].clone().into();
+        std::fs::write(meta(&stamps[4]), serde_json::to_vec(&other).unwrap()).unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(meta(&stamps[0])).unwrap())
+        };
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(meta(&stamps[0]), std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads anything: then only the other cases are checked here.
+            std::fs::read(meta(&stamps[0])).is_err().then_some(())
+        };
+        let before = names(&r);
+        let live: HashSet<String> = [p.clone()].into();
+
+        let report = sweep(&root, &live);
+        assert!(report.quarantined.is_empty() && report.removed.is_empty(), "{report:?}");
+        assert_eq!(names(&r), before, "every file stays");
+        assert_eq!(report.warnings.len(), if held.is_some() { 5 } else { 4 }, "{report:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("version 3")), "{report:?}");
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(meta(&stamps[0]), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        // Readable again: the report is back in the history, nothing was lost.
+        let shown: Vec<String> = list(&root, &p).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(shown, [stamps[5].clone(), stamps[0].clone()]);
     }
 }

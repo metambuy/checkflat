@@ -149,7 +149,7 @@ fn fresh_db_never_sweeps() {
 }
 
 #[test]
-fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
+fn reports_of_deleted_projects_are_quarantined_and_live_ones_kept() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let conn = db::open(&data.join("checkflat.db")).unwrap().conn;
@@ -164,13 +164,13 @@ fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
         "p1-20261012T100000000Z.pdf".to_string(),
         "readme.txt".to_string(),
     ];
-    let removed = [
+    let quarantined = [
         format!("{dead}-20261022T100000000Z.pdf"),
         format!("{dead}-20261022T090000000Z.pdf.part"),
         format!("{dead}.json"),
         format!("{dead}.json.part"),
     ];
-    for name in kept.iter().skip(2).chain(removed.iter()) {
+    for name in kept.iter().skip(2).chain(quarantined.iter()) {
         touch(&reports_dir.join(name), b"x");
     }
     // A directory with a report-like name is not a file: left alone.
@@ -178,11 +178,17 @@ fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
     fs::create_dir_all(&dead_dir).unwrap();
 
     let report = sweep_orphans(&conn, data, false).unwrap();
-    let mut got = report.removed.clone();
+    assert!(report.removed.is_empty(), "{report:?}");
+    let mut got = report.quarantined.clone();
     got.sort();
-    let mut expected: Vec<String> = removed.iter().map(|n| format!("reports/{n}")).collect();
+    let mut expected: Vec<String> = quarantined.iter().map(|n| format!("reports/{n}")).collect();
     expected.sort();
     assert_eq!(got, expected);
+    // In one stamped quarantine entry of the dead project, purged after 7 days (D-010).
+    let entry = trash_entry(data, &dead);
+    for name in &quarantined {
+        assert!(entry.join("reports").join(name).exists(), "{name} in the quarantine");
+    }
     for name in &kept {
         assert!(reports_dir.join(name).exists(), "{name} kept");
     }
@@ -190,15 +196,27 @@ fn reports_of_deleted_projects_are_removed_and_live_ones_kept() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
+/// The one quarantine entry `projects/.trash/<project_id>-<stamp>/` of a project.
+fn trash_entry(data: &Path, project_id: &str) -> std::path::PathBuf {
+    let entries: Vec<_> = fs::read_dir(data.join("projects/.trash"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(project_id))
+        .collect();
+    assert_eq!(entries.len(), 1, "one stamped entry");
+    assert!(paths::trash_entry_time(&entries[0].file_name().to_string_lossy()).is_some());
+    entries[0].path()
+}
+
 fn new_report() -> NewReport {
     NewReport { name: "Live - 2026-10-22 - PT.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, created_at: "2026-10-22T10:00:00.000Z".into() }
 }
 
 /// D-029, D-030: a kill during a generation can leave part files, or a new PDF that no metadata
-/// names yet (between the two renames). The next start removes them and keeps every report that
-/// has its own metadata.
+/// names yet (between the two renames). The next start quarantines them and keeps every report
+/// that has its own metadata.
 #[test]
-fn leftovers_of_an_interrupted_generation_are_removed_at_startup() {
+fn leftovers_of_an_interrupted_generation_are_quarantined_at_startup() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let conn = db::open(&data.join("checkflat.db")).unwrap().conn;
@@ -221,11 +239,14 @@ fn leftovers_of_an_interrupted_generation_are_removed_at_startup() {
     touch(&reports_dir.join(format!("{id}-notes.txt")), b"not a report");
 
     let report = sweep_orphans(&conn, data, false).unwrap();
-    let mut got = report.removed.clone();
+    assert!(report.removed.is_empty(), "{report:?}");
+    let mut got = report.quarantined.clone();
     got.sort();
     let mut expected: Vec<String> = leftovers.iter().map(|n| format!("reports/{n}")).collect();
     expected.sort();
     assert_eq!(got, expected);
+    assert!(trash_entry(data, id).join(format!("reports/{id}-20261022T090000000Z.pdf")).exists());
+    assert!(trash_entry(data, &old.id).join(format!("reports/{}-20261012T100000000Z.pdf", old.id)).exists());
     assert!(named.exists());
     assert!(reports_dir.join(format!("{id}-20261022T100000000Z.json")).exists());
     assert!(reports_dir.join(format!("{id}-notes.txt")).exists());

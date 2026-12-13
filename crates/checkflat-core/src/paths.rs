@@ -174,9 +174,9 @@ const TRASH_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Startup maintenance. Quarantines (moves to `projects/.trash/`) rather than deletes:
 /// (a) project dirs with no `project` row, (b) files under live projects' `plans/` and `photos/`
 /// that no row references, and UUID-named `plans/<plan_id>/` cache dirs whose plan
-/// row is gone; removes (c) staging files older than 24 h,
-/// (d) quarantine entries older than 7 days and (e) the report files of projects that no longer
-/// exist ([`crate::reports`]; derived files of a project deleted on purpose). Skipped entirely when
+/// row is gone, (e) orphaned report files ([`crate::reports`]: those of projects that no longer
+/// exist and the leftovers of an interrupted generation, D-030); removes (c) staging files older
+/// than 24 h and (d) quarantine entries older than 7 days. Skipped entirely when
 /// the database was created by this process (`freshly_created`): an empty DB must never wipe user files.
 ///
 /// Every quarantined entry lives under `.trash/<id>-<stamp>/` where `<stamp>` is the time of
@@ -313,8 +313,9 @@ pub fn sweep_orphans(conn: &Connection, data_dir: &Path, freshly_created: bool) 
         }
     }
 
-    // (e) reports of deleted projects
-    crate::reports::sweep_orphans(&root, &live, &mut report);
+    // (e) orphaned report files, into the same `<project_id>-<stamp>/` entries as (a)/(b): after
+    // them, so a dead project's dir has already moved there and its reports land inside it.
+    crate::reports::sweep_orphans(&root, &live, &trash_root, &stamp, &mut report);
     log::info!(
         "sweep: {} quarantined, {} removed, {} warnings",
         report.quarantined.len(),
@@ -358,7 +359,7 @@ fn purge_expired_trash(trash_root: &Path, root: &Path, now: OffsetDateTime, repo
     }
 }
 
-fn quarantine(from: &Path, dest: &Path, rel: &str, report: &mut SweepReport) {
+pub(crate) fn quarantine(from: &Path, dest: &Path, rel: &str, report: &mut SweepReport) {
     let res = dest
         .parent()
         .map(std::fs::create_dir_all)
