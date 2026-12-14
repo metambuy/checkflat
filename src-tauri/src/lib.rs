@@ -97,6 +97,7 @@ macro_rules! handler {
             commands::observations::preview_ref,
             commands::observations::move_pin,
             commands::observations::delete_pin,
+            commands::observations::pin_delete_effect,
             commands::tiles::plan_tiles_info,
             commands::tiles::write_plan_tile,
             commands::tiles::write_plan_tile_manifest,
