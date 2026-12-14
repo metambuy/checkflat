@@ -8,6 +8,7 @@
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
   import ReportCard from "../report/ReportCard.svelte";
+  import FractionsCard from "./FractionsCard.svelte";
   import ImportPlanDialog from "./ImportPlanDialog.svelte";
 
   let { id }: { id: string } = $props();
@@ -73,10 +74,12 @@
           </div>
         </form>
       {:else}
-        <div class="row">
-          <h1 class="grow">{project.name}</h1>
-          <button onclick={() => { nameValue = project!.name; editingName = true; }}>{t("common.rename")}</button>
-          <button onclick={() => go({ name: "projectSettings", id })}>{t("common.settings")}</button>
+        <div class="head">
+          <h1 class="fit">{project.name}</h1>
+          <div class="btns">
+            <button onclick={() => { nameValue = project!.name; editingName = true; }}>{t("common.rename")}</button>
+            <button onclick={() => go({ name: "projectSettings", id })}>{t("common.settings")}</button>
+          </div>
         </div>
       {/if}
       <label>
@@ -92,22 +95,25 @@
       </label>
     </header>
 
+    <FractionsCard projectId={id} onerror={(e) => (error = e)} />
+
     <ReportCard projectId={id} onerror={(e) => (error = e)} />
 
-    <div class="card row">
-      <button class="plain grow observations" onclick={() => go(listRoute(id))}><strong>{t("observations.title")}</strong></button>
+    <div class="card">
+      <button class="plain observations" onclick={() => go(listRoute(id))}><strong>{t("observations.title")}</strong></button>
     </div>
 
-    <div class="row">
-      <h2 class="grow">{t("project.plans")}</h2>
-      <button class="primary" onclick={() => (importing = true)}>{t("project.import_plan")}</button>
-    </div>
+    <div class="card">
+      <div class="head">
+        <h2 class="fit">{t("project.plans")}</h2>
+        <button class="primary" onclick={() => (importing = true)}>{t("project.import_plan")}</button>
+      </div>
     {#if plans.length === 0}
       <p class="muted">{t("project.plans_empty")}</p>
     {:else}
       <ul class="list">
         {#each plans as plan (plan.id)}
-          <li class="card row">
+          <li class="plan row">
             {#if renamingPlan?.id === plan.id}
               <form class="grow" onsubmit={(e) => { e.preventDefault(); savePlanTitle(); }}>
                 <input bind:value={planTitle} required autocomplete="off" />
@@ -117,17 +123,20 @@
                 </div>
               </form>
             {:else}
-              <button class="plain grow" onclick={() => go({ name: "plan", projectId: id, planId: plan.id })}>
+              <button class="plain fit" onclick={() => go({ name: "plan", projectId: id, planId: plan.id })}>
                 <strong>{plan.title}</strong>
                 <span class="muted">{t("plan.size", { width: ptToMm(plan.widthPt), height: ptToMm(plan.heightPt) })}</span>
               </button>
-              <button onclick={() => { renamingPlan = plan; planTitle = plan.title; }}>{t("common.rename")}</button>
-              <button class="danger" onclick={() => (planToDelete = plan)}>{t("common.delete")}</button>
+              <div class="btns">
+                <button onclick={() => { renamingPlan = plan; planTitle = plan.title; }}>{t("common.rename")}</button>
+                <button class="danger" onclick={() => (planToDelete = plan)}>{t("common.delete")}</button>
+              </div>
             {/if}
           </li>
         {/each}
       </ul>
     {/if}
+    </div>
   {:else}
     <p class="muted">{t("common.loading")}</p>
   {/if}
@@ -149,5 +158,12 @@
   .status { font-size: 12px; margin-left: 0.5rem; color: #666; }
   .status.saved { color: #2e7d32; }
   .status.error { color: #b3261e; }
-  .observations { justify-content: center; }
+  .observations { justify-content: center; width: 100%; }
+  /* Long names wrap inside their own column and the buttons drop below them instead of sitting on
+     top of the text (Martín's Xiaomi: "Nuance Alvalade" under Renomear, "Importar planta" over the
+     Observações card). Each section is one card and its buttons stay inside it. */
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+  .head h1, .head h2 { margin: 0.25rem 0; }
+  .plan { padding: 0.5rem 0; border-top: 1px solid #e3e3e3; }
+  .plan:first-child { border-top: none; }
 </style>

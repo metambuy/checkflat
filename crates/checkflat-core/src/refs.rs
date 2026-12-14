@@ -204,12 +204,49 @@ pub fn validate_code(code: &str) -> Result<String> {
 }
 
 /// Marker label on the plan: the sequence alone when numbers run per project, `FRAC-SEQ` when
-/// they run per fraction (two pins on one plan never share a label).
+/// they run per fraction (two pins on one plan never share a label). A blank fraction under
+/// per-fraction numbering has its own sequence, shown padded and without a prefix (`01`, never
+/// `-01`); it cannot equal a fraction's `A-01` (D-030).
 pub fn marker(scope: Scope, template: &Template, fraction: &str, seq: i64) -> String {
     match scope {
         Scope::Project => seq.to_string(),
+        Scope::Fraction if fraction.is_empty() => template.pad_seq(seq),
         Scope::Fraction => format!("{fraction}-{}", template.pad_seq(seq)),
     }
+}
+
+/// Natural, case-insensitive order of fraction codes: runs of digits compare as numbers, so `2E`
+/// comes before `10A`; everything else compares as lowercase text. Blank first. Ties (same text
+/// in another case, `01` against `1`) fall back to the plain text, so the order is total.
+pub fn fraction_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn chunks(s: &str) -> Vec<(bool, String)> {
+        let mut out: Vec<(bool, String)> = Vec::new();
+        for c in s.chars() {
+            let digit = c.is_ascii_digit();
+            match out.last_mut() {
+                Some((d, run)) if *d == digit => run.extend(c.to_lowercase()),
+                _ => out.push((digit, c.to_lowercase().collect())),
+            }
+        }
+        out
+    }
+    let (ca, cb) = (chunks(a), chunks(b));
+    for (x, y) in ca.iter().zip(cb.iter()) {
+        let ord = match (x.0, y.0) {
+            (true, true) => {
+                let (nx, ny) = (x.1.trim_start_matches('0'), y.1.trim_start_matches('0'));
+                nx.len().cmp(&ny.len()).then_with(|| nx.cmp(ny))
+            }
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => x.1.cmp(&y.1),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    ca.len().cmp(&cb.len()).then_with(|| a.cmp(b))
 }
 
 #[cfg(test)]
@@ -319,6 +356,16 @@ mod tests {
     }
 
     #[test]
+    fn fraction_codes_sort_naturally() {
+        let mut codes = vec!["10A", "2E", "PC", "", "1D", "a", "B", "A", "02", "R/C", "2e"];
+        codes.sort_by(|a, b| fraction_cmp(a, b));
+        assert_eq!(codes, ["", "1D", "02", "2E", "2e", "10A", "A", "a", "B", "PC", "R/C"]);
+        assert_eq!(fraction_cmp("pc", "PC"), "pc".cmp("PC"), "ties fall back to the text: a total order");
+        assert_eq!(fraction_cmp("Ático", "ático"), "Ático".cmp("ático"));
+        assert_eq!(fraction_cmp("1D", "1D"), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
     fn codes_and_markers() {
         assert_eq!(validate_code("  pc ").unwrap(), "pc");
         assert_eq!(validate_code("").unwrap(), "");
@@ -334,6 +381,7 @@ mod tests {
         let t = Template::parse(DEFAULT_TEMPLATE).unwrap();
         assert_eq!(marker(Scope::Project, &t, "A", 3), "3");
         assert_eq!(marker(Scope::Fraction, &t, "A", 3), "A-03");
+        assert_eq!(marker(Scope::Fraction, &t, "", 3), "03", "a blank fraction: no dangling dash");
         assert_eq!(Scope::Project.seq_key("A"), "");
         assert_eq!(Scope::Fraction.seq_key("A"), "A");
     }

@@ -30,8 +30,6 @@ pub enum CoreError {
     ScopeLocked,
     #[error("fraction has issued numbers ({count} observation(s) use it); it cannot be deleted")]
     FractionInUse { count: i64 },
-    #[error("a fraction is required when numbers run per fraction")]
-    FractionRequired,
     #[error("an observation needs at least one photo")]
     PhotoRequired,
     #[error("an observation can have at most {max} photos")]
@@ -59,7 +57,6 @@ impl CoreError {
             CoreError::InvalidCode(p) => p.code(),
             CoreError::ScopeLocked => "scope_locked",
             CoreError::FractionInUse { .. } => "fraction_in_use",
-            CoreError::FractionRequired => "fraction_required",
             CoreError::PhotoRequired => "photo_required",
             CoreError::PhotoLimit { .. } => "photo_limit",
             CoreError::UnreadableImage(_) => "unreadable_image",

@@ -8,6 +8,7 @@
   import type { PluginListener } from "@tauri-apps/api/core";
   import { back, go, screen } from "./lib/nav.svelte";
   import { watchRunning } from "./lib/report/jobs";
+  import { adoptRun } from "./lib/report/adopt";
   import LanguageSwitch from "./lib/components/LanguageSwitch.svelte";
   import ProjectsScreen from "./lib/screens/ProjectsScreen.svelte";
   import ProjectScreen from "./lib/screens/ProjectScreen.svelte";
@@ -55,8 +56,14 @@
   // Back leave the app, so on the projects list the platform default (close/background) applies.
   // Except during a report run (D-029): closing the app there ends the process and the run, so
   // Back at the root sends the app to the background instead, as Home does, and the run goes on.
+  // `watchRunning` counts the jobs of this page; after a page reload (an activity recreated in a
+  // living process) the backend may still be generating, so that run is adopted as a job too
+  // (D-030: otherwise Back on Projects would close the app and end the run).
   let reportRunning = $state(false);
-  onMount(() => watchRunning((r) => (reportRunning = r)));
+  onMount(() => {
+    void adoptRun().catch((e) => console.warn("[report] could not ask the backend for a run", e));
+    return watchRunning((r) => (reportRunning = r));
+  });
   let backListener: Promise<PluginListener> | null = null;
   $effect(() => {
     const platformBack = s.name === "projects" && !reportRunning;

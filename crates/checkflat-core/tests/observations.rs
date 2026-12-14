@@ -77,15 +77,81 @@ fn fraction_scope_numbers_each_fraction_independently() {
     // Listed by fraction, then sequence.
     let order: Vec<String> = observations::list_for_plan(&conn, &plan.id).unwrap().into_iter().map(|o| o.display_ref).collect();
     assert_eq!(order, ["LAM-A-01", "LAM-A-02", "LAM-PC-01"]);
-    // No fraction is an error here, with nothing written.
-    assert!(matches!(create(&conn, &plan, ""), Err(CoreError::FractionRequired)));
-    assert!(matches!(create(&conn, &plan, "  "), Err(CoreError::FractionRequired)));
-    assert_eq!(observations::list_for_plan(&conn, &plan.id).unwrap().len(), 3);
     // Issuing a number still marks the project as worked on (the projects list orders by it),
     // even though the project counter is not the one that moved.
     conn.execute("UPDATE project SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1", [&plan.project_id]).unwrap();
     let b = create(&conn, &plan, "B").unwrap();
     assert_eq!(projects::get(&conn, &plan.project_id).unwrap().updated_at, b.created_at, "project.updated_at bumped in fraction scope");
+}
+
+/// D-030: with numbers per fraction a blank fraction gets its own sequence (`LAM-01`), independent of
+/// every fraction's, drawn from the project counter; the scope lock and uniqueness still hold.
+#[test]
+fn a_blank_fraction_has_its_own_sequence_in_fraction_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, plan) = setup_fraction_scope(dir.path());
+    let pid = plan.project_id.clone();
+    let a1 = create(&conn, &plan, "A").unwrap();
+    let b1 = create(&conn, &plan, "").unwrap();
+    let b2 = create(&conn, &plan, "  ").unwrap();
+    let a2 = create(&conn, &plan, "A").unwrap();
+    assert_eq!((a1.display_ref.as_str(), a1.marker.as_str()), ("LAM-A-01", "A-01"));
+    assert_eq!((b1.display_ref.as_str(), b1.marker.as_str()), ("LAM-01", "01"));
+    assert_eq!((b2.display_ref.as_str(), b2.marker.as_str()), ("LAM-02", "02"));
+    assert_eq!((a2.display_ref.as_str(), a2.marker.as_str()), ("LAM-A-02", "A-02"));
+    assert_eq!((b1.fraction.as_str(), b2.fraction.as_str()), ("", ""));
+    assert_eq!(next_seq(&conn, &pid), 3, "the blanks use the project counter");
+    assert_eq!(fractions::list(&conn, &pid).unwrap().len(), 1, "no row for the blank fraction");
+    let keys: Vec<(String, i64)> = conn
+        .prepare("SELECT seq_key, seq FROM observation WHERE project_id = ?1 ORDER BY seq_key, seq")
+        .unwrap()
+        .query_map([&pid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(keys, [("".to_string(), 1), ("".to_string(), 2), ("A".to_string(), 1), ("A".to_string(), 2)]);
+    // Uniqueness: a second blank number 1 is refused by the database.
+    assert!(common::insert_observation_in(&conn, "dup", &pid, &plan.id, "", 1, None).is_err());
+    // Deleted numbers are not reused, as everywhere (D-017).
+    observations::delete_pin(&conn, dir.path(), &b2.id).unwrap();
+    assert_eq!(create(&conn, &plan, "").unwrap().display_ref, "LAM-03");
+    // Listed blank first, then by fraction.
+    let order: Vec<String> = observations::list_for_plan(&conn, &plan.id).unwrap().into_iter().map(|o| o.display_ref).collect();
+    assert_eq!(order, ["LAM-01", "LAM-03", "LAM-A-01", "LAM-A-02"]);
+    // A blank number alone locks the scope, like any issued number.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (conn2, plan2) = setup_fraction_scope(dir2.path());
+    assert!(!projects::get(&conn2, &plan2.project_id).unwrap().scope_locked);
+    create(&conn2, &plan2, "").unwrap();
+    assert!(projects::get(&conn2, &plan2.project_id).unwrap().scope_locked);
+    assert!(matches!(projects::update_ref_settings(&conn2, &plan2.project_id, "LAM", TEMPLATE, Scope::Project), Err(CoreError::ScopeLocked)));
+}
+
+/// D-030: the Fractions section's counts.
+#[test]
+fn the_fraction_summary_counts_open_observations_blank_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, plan) = setup(dir.path());
+    let pid = plan.project_id.clone();
+    let summary = |c: &Connection| -> Vec<(String, i64)> { fractions::summary(c, &pid).unwrap().into_iter().map(|f| (f.code, f.count)).collect() };
+    assert!(summary(&conn).is_empty(), "no fractions, no observations");
+    fractions::add(&conn, &pid, "10A").unwrap();
+    fractions::add(&conn, &pid, "2E").unwrap();
+    fractions::add(&conn, &pid, "PC").unwrap();
+    assert_eq!(summary(&conn), [("2E".to_string(), 0), ("10A".to_string(), 0), ("PC".to_string(), 0)], "listed fractions show with 0, in natural order");
+    create(&conn, &plan, "10a").unwrap();
+    create(&conn, &plan, "10A").unwrap();
+    create(&conn, &plan, "PC").unwrap();
+    assert_eq!(summary(&conn), [("2E".to_string(), 0), ("10A".to_string(), 2), ("PC".to_string(), 1)], "no blank row while there are none");
+    create(&conn, &plan, "").unwrap();
+    let blank = create(&conn, &plan, "").unwrap();
+    assert_eq!(summary(&conn)[0], (String::new(), 2), "the blank fraction comes first");
+    // A resolved observation is not counted.
+    conn.execute("UPDATE observation SET resolved_at = '2026-11-01T00:00:00.000Z' WHERE id = ?1", [&blank.id]).unwrap();
+    assert_eq!(summary(&conn)[0], (String::new(), 1));
+    // Another project's observations never leak in.
+    let other = projects::create(&conn, "Other", "").unwrap();
+    assert!(fractions::summary(&conn, &other.id).unwrap().is_empty());
 }
 
 #[test]
@@ -278,7 +344,7 @@ fn preview_matches_the_next_assigned_ref() {
     assert_eq!(preview("", "{SEQ:3}", Scope::Project, "").unwrap(), "001");
     assert_eq!(next_seq(&conn, &pid), 1, "nothing written");
     assert!(matches!(preview("LAM", "{PROJ}-{SEQ:2}", Scope::Fraction, "A"), Err(CoreError::InvalidTemplate(_))));
-    assert!(matches!(preview("LAM", TEMPLATE, Scope::Fraction, ""), Err(CoreError::FractionRequired)));
+    assert_eq!(preview("LAM", TEMPLATE, Scope::Fraction, "").unwrap(), "LAM-01", "a blank fraction has its own sequence (D-030)");
     assert_eq!(preview("LAM", TEMPLATE, Scope::Fraction, "A").unwrap(), "LAM-A-01", "fraction need not exist yet");
     create(&conn, &plan, "").unwrap();
     create(&conn, &plan, "").unwrap();

@@ -159,7 +159,7 @@ fn photos(pdf: &[u8]) -> Vec<Photo> {
 }
 
 fn render_pdf(conn: &checkflat_core::rusqlite::Connection, data: &std::path::Path, pid: &str) -> Vec<u8> {
-    let src = collect(conn, data, pid, Lang::En, "UTC", 0).unwrap();
+    let src = collect(conn, data, pid, Lang::En, "UTC", 0, None).unwrap();
     render(&prepare(data, src).unwrap()).unwrap().pdf
 }
 
@@ -241,11 +241,11 @@ fn one_and_two_photos_are_single_rows() {
     let conn = common::open(data);
     let pid = common::project(&conn, "Few", "");
     let plan = common::plan(&conn, data, &pid, "P", common::A4);
-    common::observation(&conn, data, &plan, 0.4, 0.4, "one", &[photo(data, 'L', 1)]);
     common::observation(&conn, data, &plan, 0.6, 0.6, "two", &[photo(data, 'L', 2), photo(data, 'P', 3)]);
+    common::observation(&conn, data, &plan, 0.4, 0.4, "one", &[photo(data, 'L', 1)]);
     let ph = photos(&render_pdf(&conn, data, &pid));
     assert_eq!(ph.len(), 3);
-    // Newest first: the two-photo observation comes first.
+    // By number: the two-photo observation (created first) comes first.
     assert!(near(ph[0].x, MARGIN_X) && near(ph[1].x, MARGIN_X + CELL_W + GUTTER) && near(ph[0].top, ph[1].top), "{ph:?}");
     assert!(near(ph[2].x, MARGIN_X), "a lone photo on the left column: {ph:?}");
 }
@@ -266,7 +266,9 @@ fn a_row_is_never_split_across_pages_and_the_label_stays_with_it() {
     // that the page breaks fall in different places: before a head, between the description and
     // the first row, and between the two rows.
     const SENTENCES: [usize; 9] = [2, 6, 10, 4, 8, 12, 3, 7, 1];
-    for (i, sentences) in SENTENCES.iter().enumerate() {
+    // Created last to first: the report lists by number (D-030), so the page flow is the one the
+    // fixture was tuned for under "newest first" (descriptions 8 … 0).
+    for (i, sentences) in SENTENCES.iter().enumerate().rev() {
         let n = (i * 3) as u32;
         let description = format!("Q{i:02}Q {}", "Fissura horizontal na parede da sala, junto ao rodapé, com cerca de 1,2 m de comprimento. ".repeat(*sentences));
         common::observation(&conn, data, &plan, 0.5, 0.5, &description, &[photo(data, 'W', n + 1), photo(data, 'W', n + 2), photo(data, 'W', n + 3)]);

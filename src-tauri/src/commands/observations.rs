@@ -28,7 +28,8 @@ pub struct ObservationRow {
     pub thumb_annotation: Option<Annotation>,
 }
 
-/// The project's open observations, newest first (the report's order), for the list screen.
+/// The project's open observations, newest first, for the list screen (the report orders them by
+/// reference instead, D-030).
 #[tauri::command]
 pub async fn list_observations(app: AppHandle, project_id: String) -> AppResult<Vec<ObservationRow>> {
     run_db(app, move |c, dir| {

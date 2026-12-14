@@ -102,7 +102,7 @@
     <div class="chips" role="group" aria-label={t("observations.fractions")}>
       <button type="button" class="chip" class:on={filter === null} aria-pressed={filter === null} onclick={() => (filter = null)}>{t("observations.all")}</button>
       {#each chips as code (code)}
-        <button type="button" class="chip" class:on={filter === code} aria-pressed={filter === code} onclick={() => (filter = code)}>{code}</button>
+        <button type="button" class="chip" class:on={filter === code} aria-pressed={filter === code} onclick={() => (filter = code)}>{code === "" ? t("observations.no_fraction") : code}</button>
       {/each}
     </div>
   {/if}

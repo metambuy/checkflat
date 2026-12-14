@@ -1,7 +1,7 @@
 //! Per-project fraction list (project settings screen; the observation sheet adds fractions
 //! through `create_observation` instead).
 use checkflat_core::models::Fraction;
-use checkflat_core::repo::fractions;
+use checkflat_core::repo::fractions::{self, FractionCount};
 use tauri::AppHandle;
 
 use crate::error::AppResult;
@@ -21,4 +21,11 @@ pub async fn add_fraction(app: AppHandle, project_id: String, code: String) -> A
 #[tauri::command]
 pub async fn delete_fraction(app: AppHandle, id: String) -> AppResult<()> {
     run_db(app, move |c, _| fractions::delete(c, &id)).await
+}
+
+/// The project screen's Fractions section: open observations per fraction, "no fraction" (`""`)
+/// first when it has any (D-030).
+#[tauri::command]
+pub async fn fraction_summary(app: AppHandle, project_id: String) -> AppResult<Vec<FractionCount>> {
+    run_db(app, move |c, _| fractions::summary(c, &project_id)).await
 }

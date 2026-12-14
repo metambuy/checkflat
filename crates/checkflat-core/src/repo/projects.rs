@@ -147,8 +147,8 @@ pub fn preview_ref(conn: &Connection, id: &str, code: &str, template: &str, scop
 
 /// Deletes the project row (cascading to plans, visits, observations, photos), then its
 /// directory and its report on disk (D-028). DB first: a failed disk removal can never leave rows
-/// pointing at nothing; leftovers are quarantined (project files) or removed (report) by the next
-/// startup sweep.
+/// pointing at nothing; leftovers (project files and reports) are quarantined by the next startup
+/// sweep.
 pub fn delete(conn: &Connection, data_dir: &Path, id: &str) -> Result<()> {
     let n = conn.execute("DELETE FROM project WHERE id = ?1", [id])?;
     if n == 0 {

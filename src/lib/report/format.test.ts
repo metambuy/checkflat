@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatDateTime, formatSize } from "./format.ts";
+import { formatDateTime, formatSize, fractionsLabel } from "./format.ts";
 
 test("date and time as the report's captions, in local time, zero-padded", () => {
   assert.equal(formatDateTime(new Date(2026, 9, 22, 14, 5)), "22.10.2026 14:05");
@@ -17,4 +17,11 @@ test("sizes in decimal units with the language's decimal separator", () => {
   assert.equal(formatSize(640_000, "pt"), "640\u00a0KB");
   assert.equal(formatSize(300, "en"), "1\u00a0KB", "a non-empty file is at least 1 KB");
   assert.equal(formatSize(0, "en"), "0\u00a0KB");
+});
+
+test("a report's fractions: all, or the codes with the blank fraction named", () => {
+  assert.equal(fractionsLabel(null, "Todas", "Sem fração"), "Todas");
+  assert.equal(fractionsLabel(["", "1D", "2E"], "Todas", "Sem fração"), "Sem fração, 1D, 2E");
+  assert.equal(fractionsLabel(["PC"], "All", "No fraction"), "PC");
+  assert.equal(fractionsLabel([], "All", "No fraction"), "");
 });

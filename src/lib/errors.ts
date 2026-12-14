@@ -32,7 +32,6 @@ export function errorText(e: AppError, t: Translate): string {
     case "template_unknown_token": return t("error.template_unknown_token", { token: e.detail ? `{${e.detail}}` : "?" });
     case "scope_locked": return t("error.scope_locked");
     case "fraction_in_use": return t("error.fraction_in_use");
-    case "fraction_required": return t("error.fraction_required");
     case "photo_required": return t("error.photo_required");
     case "photo_limit": return t("error.photo_limit", { count: e.count ?? "?" });
     case "unreadable_image": return t("error.unreadable_image");

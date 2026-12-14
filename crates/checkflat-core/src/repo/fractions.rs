@@ -2,6 +2,7 @@
 //! `code` is the canonical spelling every observation stores. A fraction that has issued a number
 //! (`next_seq > 1`) or is used by an observation can never be deleted, so numbers are not reused.
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::Serialize;
 
 use crate::models::Fraction;
 use crate::refs;
@@ -17,10 +18,45 @@ fn row_to_fraction(r: &Row<'_>) -> rusqlite::Result<Fraction> {
     })
 }
 
+/// The project's fractions in natural order (`2E` before `10A`, [`refs::fraction_cmp`]).
 pub fn list(conn: &Connection, project_id: &str) -> Result<Vec<Fraction>> {
-    let mut stmt = conn.prepare("SELECT * FROM fraction WHERE project_id = ?1 ORDER BY code")?;
+    let mut stmt = conn.prepare("SELECT * FROM fraction WHERE project_id = ?1")?;
     let rows = stmt.query_map([project_id], row_to_fraction)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut all: Vec<Fraction> = rows.collect::<rusqlite::Result<_>>()?;
+    all.sort_by(|a, b| refs::fraction_cmp(&a.code, &b.code));
+    Ok(all)
+}
+
+/// One line of the project screen's Fractions section: a fraction (`""` = no fraction) and how many
+/// open observations it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FractionCount {
+    pub code: String,
+    pub count: i64,
+}
+
+/// The Fractions section (D-030): the blank fraction first, only when it has open observations,
+/// then every listed fraction (also with none) and any code that observations carry but the list
+/// lacks (a fraction deleted from the list cannot happen while it is used, but an imported row
+/// could), all in natural order. Counts are open observations: what the list and the report show.
+pub fn summary(conn: &Connection, project_id: &str) -> Result<Vec<FractionCount>> {
+    let mut stmt = conn.prepare(
+        "SELECT fraction, count(*) FROM observation WHERE project_id = ?1 AND resolved_at IS NULL GROUP BY fraction COLLATE NOCASE",
+    )?;
+    let used: Vec<(String, i64)> = stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let count_of = |code: &str| used.iter().find(|(c, _)| c.to_lowercase() == code.to_lowercase()).map_or(0, |(_, n)| *n);
+    let mut out: Vec<FractionCount> = list(conn, project_id)?.into_iter().map(|f| FractionCount { count: count_of(&f.code), code: f.code }).collect();
+    for (code, n) in &used {
+        if !code.is_empty() && !out.iter().any(|f| f.code.to_lowercase() == code.to_lowercase()) {
+            out.push(FractionCount { code: code.clone(), count: *n });
+        }
+    }
+    out.sort_by(|a, b| refs::fraction_cmp(&a.code, &b.code));
+    let blank = count_of("");
+    if blank > 0 {
+        out.insert(0, FractionCount { code: String::new(), count: blank });
+    }
+    Ok(out)
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Fraction> {

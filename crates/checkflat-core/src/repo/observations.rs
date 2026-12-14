@@ -82,9 +82,9 @@ pub fn list_for_plan(conn: &Connection, plan_id: &str) -> Result<Vec<Observation
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Open observations of a project, newest first (report order, client 2026-10-01). `id` is a
-/// UUID v7, so it breaks ties in the same millisecond chronologically. Sprint 7 adds the
-/// closed section.
+/// Open observations of a project, newest first (the in-app list's order; the report sorts them by
+/// reference instead, D-030). `id` is a UUID v7, so it breaks ties in the same millisecond
+/// chronologically. Sprint 7b adds the closed section.
 pub fn list_open_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Observation>> {
     let mut stmt =
         conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.resolved_at IS NULL ORDER BY o.created_at DESC, o.id DESC"))?;
@@ -97,14 +97,11 @@ pub fn list_open_for_project(conn: &Connection, project_id: &str) -> Result<Vec<
 /// so a seq edited upwards or an imported row cannot collide.
 pub fn peek_seq(conn: &Connection, project: &Project, scope: Scope, fraction: &str) -> Result<i64> {
     let seq_key = scope.seq_key(fraction);
+    // A blank fraction has its own sequence in either scope (`seq_key = ''`, counter
+    // `project.next_seq`); only a named fraction under per-fraction numbering uses its own counter.
     let counter = match scope {
-        Scope::Project => project.next_seq,
-        Scope::Fraction => {
-            if fraction.is_empty() {
-                return Err(CoreError::FractionRequired);
-            }
-            fractions::find(conn, &project.id, fraction)?.map_or(1, |f| f.next_seq)
-        }
+        Scope::Fraction if !fraction.is_empty() => fractions::find(conn, &project.id, fraction)?.map_or(1, |f| f.next_seq),
+        _ => project.next_seq,
     };
     let highest: i64 = conn.query_row(
         "SELECT COALESCE(max(seq) + 1, 1) FROM observation WHERE project_id = ?1 AND seq_key = ?2",
@@ -115,7 +112,8 @@ pub fn peek_seq(conn: &Connection, project: &Project, scope: Scope, fraction: &s
 }
 
 /// Takes the next sequence number for `fraction` under the project's scope and advances that
-/// scope's counter (`project.next_seq` or `fraction.next_seq`). The only writer of `seq`,
+/// scope's counter (`project.next_seq`, or `fraction.next_seq` for a named fraction under per-fraction
+/// numbering; a blank fraction always uses the project's, D-030). The only writer of `seq`,
 /// `seq_key` and the counters; must run inside the transaction that inserts the observation.
 /// Issuing a number touches `project.updated_at` in both scopes (the projects list is ordered
 /// by it). Returns `(seq, seq_key)`.
@@ -123,13 +121,7 @@ fn assign_ref(tx: &Connection, project: &Project, fraction: &str, now: &str) -> 
     let scope = project.seq_scope;
     let seq = peek_seq(tx, project, scope, fraction)?;
     match scope {
-        Scope::Project => {
-            tx.execute(
-                "UPDATE project SET next_seq = ?2, updated_at = ?3 WHERE id = ?1",
-                params![project.id, seq + 1, now],
-            )?;
-        }
-        Scope::Fraction => {
+        Scope::Fraction if !fraction.is_empty() => {
             let n = tx.execute(
                 "UPDATE fraction SET next_seq = ?3 WHERE project_id = ?1 AND code = ?2",
                 params![project.id, fraction, seq + 1],
@@ -138,6 +130,12 @@ fn assign_ref(tx: &Connection, project: &Project, fraction: &str, now: &str) -> 
                 return Err(CoreError::Validation(format!("fraction {fraction} does not exist")));
             }
             tx.execute("UPDATE project SET updated_at = ?2 WHERE id = ?1", params![project.id, now])?;
+        }
+        _ => {
+            tx.execute(
+                "UPDATE project SET next_seq = ?2, updated_at = ?3 WHERE id = ?1",
+                params![project.id, seq + 1, now],
+            )?;
         }
     }
     Ok((seq, scope.seq_key(fraction).to_string()))
@@ -167,9 +165,6 @@ pub fn create_observation(
     let now = clock::now_iso();
     let tx = conn.unchecked_transaction()?;
     let project = projects::get(&tx, &plan.project_id)?;
-    if project.seq_scope == Scope::Fraction && fraction.is_empty() {
-        return Err(CoreError::FractionRequired);
-    }
     let fraction = if fraction.is_empty() { fraction } else { fractions::ensure(&tx, &project.id, &fraction)?.code };
     let (seq, seq_key) = assign_ref(&tx, &project, &fraction, &now)?;
     tx.execute(
