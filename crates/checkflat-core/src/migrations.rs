@@ -144,12 +144,42 @@ ALTER TABLE observation_new RENAME TO observation;
 CREATE INDEX idx_observation_plan ON observation(plan_id);
 "#;
 
+/// Migration 3 (Sprint 7b, D-031): which numbering sequences are frozen. A sequence is a project's
+/// `(project_id, seq_key)` (`''` for numbers per project and for the blank fraction, the fraction
+/// code otherwise), the same key as `UNIQUE (project_id, seq_key, seq)`, with the same `NOCASE`
+/// collation, so `A` and `a` are one sequence here as they are there. Until a generated report
+/// includes a sequence, deleting an observation renumbers the rest of it gaplessly; from then on
+/// (a row here) its numbers are fixed and a deleted number is never reused (D-017). Nothing ever
+/// deletes a row except the project's cascade: deleting a report does not unfreeze.
+///
+/// Additive (no rebuild, so no `foreign_key_check()`: a v2 file with an old dangling row must not
+/// stop the app from starting). The backfill freezes every sequence that has issued a number (it
+/// has an observation, or its counter is past 1), because reports of v0.1/7a may have been sent
+/// and the database has no record of them (Martín's decision 2, 2026-12-14).
+pub const SQL_V3: &str = r#"
+CREATE TABLE sequence_freeze (
+  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  seq_key TEXT NOT NULL COLLATE NOCASE,
+  frozen_at TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('report','migration')),
+  PRIMARY KEY (project_id, seq_key)
+);
+INSERT OR IGNORE INTO sequence_freeze (project_id, seq_key, frozen_at, source)
+  SELECT DISTINCT project_id, seq_key, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'migration' FROM observation;
+INSERT OR IGNORE INTO sequence_freeze (project_id, seq_key, frozen_at, source)
+  SELECT id, '', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'migration' FROM project WHERE next_seq > 1;
+INSERT OR IGNORE INTO sequence_freeze (project_id, seq_key, frozen_at, source)
+  SELECT f.project_id, f.code, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'migration'
+  FROM fraction f JOIN project p ON p.id = f.project_id
+  WHERE p.seq_scope = 'fraction' AND f.next_seq > 1;
+"#;
+
 /// The production migration list. Append, never edit, released entries.
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SQL_V1), M::up(SQL_V2).foreign_key_check()])
+    Migrations::new(vec![M::up(SQL_V1), M::up(SQL_V2).foreign_key_check(), M::up(SQL_V3)])
 }
 
-pub const LATEST_VERSION: usize = 2;
+pub const LATEST_VERSION: usize = 3;
 
 /// Current `user_version` of the connection (0 for a fresh database).
 pub fn current_version(conn: &Connection) -> Result<usize> {

@@ -1,16 +1,20 @@
 //! Observations as pins. A draft pin exists only in the UI; [`create_observation`] is the save of
 //! the observation sheet and the only place a sequence number is taken, so a cancelled draft never
 //! leaves a gap. How the number is chosen lives in [`assign_ref`] alone (D-020): per project or
-//! per fraction, from a counter that only ever grows, so deleted numbers are never reused.
+//! per fraction. Until a report includes a sequence, [`delete_pin`] renumbers the rest of it with
+//! no gaps and its counter follows; once frozen ([`sequences`], D-031) the counter only grows and
+//! a deleted number is never reused (D-017).
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::Serialize;
 
 use crate::models::{Observation, Project};
 use crate::paths::RelPath;
 use crate::photos::{PhotoAnnotation, PhotoInput};
 use crate::refs::{self, Scope, Template};
-use crate::repo::{fractions, photos, plans, projects};
+use crate::repo::sequences::Counter;
+use crate::repo::{fractions, photos, plans, projects, sequences};
 use crate::{clock, ids, CoreError, Result};
 
 /// Photos per observation (client 2026-10-13, D-025); checked on create and edit, before anything
@@ -34,8 +38,10 @@ fn check_pos(x: f64, y: f64) -> Result<()> {
     }
 }
 
-/// Observation columns joined with the project's ref settings, so every row renders its ref.
-const SELECT: &str = "SELECT o.*, p.code AS p_code, p.ref_template AS p_template, p.seq_scope AS p_scope
+/// Observation columns joined with the project's ref settings, so every row renders its ref, and
+/// whether its sequence is frozen (`provisional` = not yet, D-031).
+const SELECT: &str = "SELECT o.*, p.code AS p_code, p.ref_template AS p_template, p.seq_scope AS p_scope,
+    NOT EXISTS (SELECT 1 FROM sequence_freeze f WHERE f.project_id = o.project_id AND f.seq_key = o.seq_key) AS provisional
     FROM observation o JOIN project p ON p.id = o.project_id";
 
 fn row_to_observation(r: &Row<'_>) -> rusqlite::Result<Observation> {
@@ -58,6 +64,8 @@ fn row_to_observation(r: &Row<'_>) -> rusqlite::Result<Observation> {
         marker: refs::marker(scope, &template, &fraction, seq),
         fraction,
         seq,
+        seq_key: r.get("seq_key")?,
+        provisional: r.get("provisional")?,
         x_norm: r.get("x_norm")?,
         y_norm: r.get("y_norm")?,
         description: r.get("description")?,
@@ -99,10 +107,7 @@ pub fn peek_seq(conn: &Connection, project: &Project, scope: Scope, fraction: &s
     let seq_key = scope.seq_key(fraction);
     // A blank fraction has its own sequence in either scope (`seq_key = ''`, counter
     // `project.next_seq`); only a named fraction under per-fraction numbering uses its own counter.
-    let counter = match scope {
-        Scope::Fraction if !fraction.is_empty() => fractions::find(conn, &project.id, fraction)?.map_or(1, |f| f.next_seq),
-        _ => project.next_seq,
-    };
+    let counter = Counter::of(scope, fraction).read(conn, project)?;
     let highest: i64 = conn.query_row(
         "SELECT COALESCE(max(seq) + 1, 1) FROM observation WHERE project_id = ?1 AND seq_key = ?2",
         params![project.id, seq_key],
@@ -112,31 +117,18 @@ pub fn peek_seq(conn: &Connection, project: &Project, scope: Scope, fraction: &s
 }
 
 /// Takes the next sequence number for `fraction` under the project's scope and advances that
-/// scope's counter (`project.next_seq`, or `fraction.next_seq` for a named fraction under per-fraction
-/// numbering; a blank fraction always uses the project's, D-030). The only writer of `seq`,
-/// `seq_key` and the counters; must run inside the transaction that inserts the observation.
-/// Issuing a number touches `project.updated_at` in both scopes (the projects list is ordered
-/// by it). Returns `(seq, seq_key)`.
+/// scope's counter ([`Counter`]: `project.next_seq`, or `fraction.next_seq` for a named fraction
+/// under per-fraction numbering; a blank fraction always uses the project's, D-030). The only
+/// place a number is issued; [`delete_pin`]'s renumbering is the only other writer of `seq` and
+/// the counters. Must run inside the transaction that inserts the observation. Issuing a number
+/// touches `project.updated_at` in both scopes (the projects list is ordered by it). Returns
+/// `(seq, seq_key)`.
 fn assign_ref(tx: &Connection, project: &Project, fraction: &str, now: &str) -> Result<(i64, String)> {
     let scope = project.seq_scope;
     let seq = peek_seq(tx, project, scope, fraction)?;
-    match scope {
-        Scope::Fraction if !fraction.is_empty() => {
-            let n = tx.execute(
-                "UPDATE fraction SET next_seq = ?3 WHERE project_id = ?1 AND code = ?2",
-                params![project.id, fraction, seq + 1],
-            )?;
-            if n != 1 {
-                return Err(CoreError::Validation(format!("fraction {fraction} does not exist")));
-            }
-            tx.execute("UPDATE project SET updated_at = ?2 WHERE id = ?1", params![project.id, now])?;
-        }
-        _ => {
-            tx.execute(
-                "UPDATE project SET next_seq = ?2, updated_at = ?3 WHERE id = ?1",
-                params![project.id, seq + 1, now],
-            )?;
-        }
+    let counter = Counter::of(scope, fraction);
+    if counter.write(tx, &project.id, seq + 1, now)? != 1 {
+        return Err(CoreError::Validation(format!("fraction {fraction} does not exist")));
     }
     Ok((seq, scope.seq_key(fraction).to_string()))
 }
@@ -239,14 +231,76 @@ pub fn move_pin(conn: &Connection, id: &str, x: f64, y: f64) -> Result<Observati
     get(conn, id)
 }
 
-/// Deletes a confirmed pin: the row first (its photo rows cascade), then the photo files. Its
-/// number is not reused.
+/// Deletes a confirmed pin: in one transaction the row (its photo rows cascade) and, while its
+/// sequence is not frozen, the renumbering of the rest of the sequence ([`renumber`]); then, after
+/// the commit, the photo files (row first, D-010). In a frozen sequence the number is not reused
+/// and nothing else changes (D-017).
 pub fn delete_pin(conn: &Connection, data_dir: &Path, id: &str) -> Result<()> {
-    let files: Vec<RelPath> = photos::list_for_observation(conn, id)?.into_iter().map(|p| p.file_path).collect();
-    let n = conn.execute("DELETE FROM observation WHERE id = ?1", [id])?;
-    if n == 0 {
-        return Err(CoreError::NotFound);
+    let tx = conn.unchecked_transaction()?;
+    let obs = get(&tx, id)?;
+    let files: Vec<RelPath> = photos::list_for_observation(&tx, id)?.into_iter().map(|p| p.file_path).collect();
+    tx.execute("DELETE FROM observation WHERE id = ?1", [id])?;
+    if !sequences::is_frozen(&tx, &obs.project_id, &obs.seq_key)? {
+        let project = projects::get(&tx, &obs.project_id)?;
+        renumber(&tx, &project, &obs.seq_key, &clock::now_iso())?;
     }
+    tx.commit()?;
     photos::remove_files(data_dir, &files);
     Ok(())
+}
+
+/// Numbers the sequence's observations 1..n in their current order and sets its counter to n + 1
+/// (D-031). One row at a time, ascending: SQLite checks `UNIQUE (project_id, seq_key, seq)` per
+/// row, and the rank of a row is never above its number, so the slot it moves to is always free
+/// (the rows before it hold 1..rank-1, the rows after it hold numbers above its own). Ranking
+/// rather than "minus one above the deleted number" also closes any older gap. Only rows that move
+/// get a new `updated_at`.
+fn renumber(tx: &Connection, project: &Project, seq_key: &str, now: &str) -> Result<()> {
+    let rows: Vec<(String, i64)> = {
+        let mut stmt = tx.prepare("SELECT id, seq FROM observation WHERE project_id = ?1 AND seq_key = ?2 ORDER BY seq")?;
+        let rows = stmt.query_map(params![project.id, seq_key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut update = tx.prepare("UPDATE observation SET seq = ?2, updated_at = ?3 WHERE id = ?1")?;
+    for (rank, (id, seq)) in (1_i64..).zip(&rows) {
+        if *seq != rank {
+            update.execute(params![id, rank, now])?;
+        }
+    }
+    let next = rows.len() as i64 + 1;
+    if Counter::of(project.seq_scope, seq_key).write(tx, &project.id, next, now)? != 1 {
+        // A code that observations carry but the list lacks (an import, D-030 finding 4): its
+        // counter reads as 1 and `peek_seq` takes max(seq) + 1, so nothing collides.
+        log::warn!("project {}: sequence {seq_key:?} has no fraction row; its counter was not reset", project.id);
+    }
+    Ok(())
+}
+
+/// What deleting an observation would do to the numbers, for the confirmation (D-031).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteEffect {
+    /// The observation's ref as it is now.
+    #[serde(rename = "ref")]
+    pub display_ref: String,
+    /// Its sequence is not frozen: the numbers after it move down by one.
+    pub provisional: bool,
+    /// How many observations come after it in its sequence, on every plan (they move only when
+    /// `provisional`).
+    pub after: i64,
+    /// The first of them, by its ref as it is now (`None` when it is the last).
+    pub next_ref: Option<String>,
+}
+
+pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
+    let obs = get(conn, id)?;
+    let mut stmt = conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.seq_key = ?2 AND o.seq > ?3 ORDER BY o.seq"))?;
+    let after: Vec<Observation> =
+        stmt.query_map(params![obs.project_id, obs.seq_key, obs.seq], row_to_observation)?.collect::<rusqlite::Result<_>>()?;
+    Ok(DeleteEffect {
+        provisional: obs.provisional,
+        after: after.len() as i64,
+        next_ref: after.into_iter().next().map(|o| o.display_ref),
+        display_ref: obs.display_ref,
+    })
 }

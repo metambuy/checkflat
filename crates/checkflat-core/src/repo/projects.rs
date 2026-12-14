@@ -116,8 +116,10 @@ fn check_ref_settings(code: &str, template: &str, scope: Scope) -> Result<RefSet
 }
 
 /// Project code, ref template and sequence scope (project settings screen). The scope cannot
-/// change once a number has been issued (`scope_locked`): `observation.seq_key` is derived from
-/// it and is never rewritten.
+/// change while a number is issued (`scope_locked`): `observation.seq_key` is derived from it and
+/// is never rewritten. Before the first report, deleting every observation renumbers the counters
+/// back to 1 and the scope can change again; a frozen sequence's counter never goes back, so after
+/// a report the lock is permanent (D-031).
 pub fn update_ref_settings(conn: &Connection, id: &str, code: &str, template: &str, scope: Scope) -> Result<Project> {
     let s = check_ref_settings(code, template, scope)?;
     let tx = conn.unchecked_transaction()?;

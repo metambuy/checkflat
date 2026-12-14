@@ -17,8 +17,10 @@ pub struct Project {
     pub seq_scope: Scope,
     /// Next sequence number when `seq_scope` is `project`.
     pub next_seq: i64,
-    /// `seq_scope` can no longer change: a number has been issued (`next_seq > 1` here or on any
-    /// fraction), even if every observation was deleted since.
+    /// `seq_scope` can no longer change: a number is issued (`next_seq > 1` here or on any
+    /// fraction). A frozen sequence's counter never goes back, so after the first report the lock
+    /// is permanent; before it, deleting every observation returns the counters to 1 and the
+    /// scope can change again (D-031).
     pub scope_locked: bool,
     pub observation_count: i64,
     pub created_at: String,
@@ -71,6 +73,11 @@ pub struct Observation {
     /// Fraction code (canonical case from the `fraction` table); empty when none.
     pub fraction: String,
     pub seq: i64,
+    /// The sequence the number belongs to (`''` or the fraction code, D-020).
+    pub seq_key: String,
+    /// The number can still change: no generated report has included its sequence yet, so
+    /// deleting an earlier observation in it renumbers this one (D-031).
+    pub provisional: bool,
     /// Full displayed ref, e.g. `LAM-A-03`.
     #[serde(rename = "ref")]
     pub display_ref: String,
