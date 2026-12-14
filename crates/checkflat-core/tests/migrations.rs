@@ -236,8 +236,13 @@ fn failed_migration_leaves_v1_intact() {
 /// - `pp`: numbers per project, 1, 2, 4 (3 deleted), counter 5;
 /// - `pf`: numbers per fraction: A 1, 2 (counter 3), B 1 (counter 2), blank 1, 2 (counter 3),
 ///   and `C`, whose only observation was deleted (counter 2, no rows);
+///   and `D`, which observations carry but the list lacks (an import; its counter reads as 1);
+/// - `pz`: numbers per project, all deleted (counter 4, no rows);
 /// - `pe`: a project with a fraction in its list but no number ever issued;
 /// - a photo and a setting.
+///
+/// Each of migration 3's three backfill statements has a sequence only it freezes: `D` (rows,
+/// counter 1), `pz` (project counter, no rows) and `C` (fraction counter, no rows).
 fn write_v2_db(path: &Path) {
     let mut conn = Connection::open(path).unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").unwrap();
@@ -246,6 +251,7 @@ fn write_v2_db(path: &Path) {
         "INSERT INTO project(id, name, code, seq_scope, next_seq, created_at, updated_at) VALUES
            ('pp', 'Per project', 'OBR', 'project', 5, 't', 't'),
            ('pf', 'Per fraction', 'LAM', 'fraction', 3, 't', 't'),
+           ('pz', 'All deleted', '', 'project', 4, 't', 't'),
            ('pe', 'Empty', '', 'fraction', 1, 't', 't');
          INSERT INTO fraction(id, project_id, code, next_seq, created_at) VALUES
            ('fa', 'pf', 'A', 3, 't'), ('fb', 'pf', 'B', 2, 't'), ('fc', 'pf', 'C', 2, 't'), ('fe', 'pe', 'X', 1, 't');
@@ -260,7 +266,8 @@ fn write_v2_db(path: &Path) {
            ('a2', 'pf', 'lf', 'A', 2, 'A', 0.2, 0.2, 't', 't'),
            ('b1', 'pf', 'lf', 'B', 1, 'B', 0.3, 0.3, 't', 't'),
            ('n1', 'pf', 'lf', '', 1, '', 0.4, 0.4, 't', 't'),
-           ('n2', 'pf', 'lf', '', 2, '', 0.5, 0.5, 't', 't');
+           ('n2', 'pf', 'lf', '', 2, '', 0.5, 0.5, 't', 't'),
+           ('d1', 'pf', 'lf', 'D', 1, 'D', 0.6, 0.6, 't', 't');
          INSERT INTO photo(id, observation_id, file_path, taken_at, created_at) VALUES ('ph', 'a1', 'projects/pf/photos/ph.jpg', 't', 't');
          INSERT INTO setting(key, value) VALUES ('language', 'pt');",
     )
@@ -276,9 +283,9 @@ fn refs_of(conn: &Connection) -> Vec<(String, String)> {
     out
 }
 
-const V2_REFS: [(&str, &str); 8] = [
+const V2_REFS: [(&str, &str); 9] = [
     ("p1", "OBR-01"), ("p2", "OBR-A-02"), ("p4", "OBR-04"),
-    ("n1", "LAM-01"), ("n2", "LAM-02"), ("a1", "LAM-A-01"), ("a2", "LAM-A-02"), ("b1", "LAM-B-01"),
+    ("n1", "LAM-01"), ("n2", "LAM-02"), ("a1", "LAM-A-01"), ("a2", "LAM-A-02"), ("b1", "LAM-B-01"), ("d1", "LAM-D-01"),
 ];
 
 /// Sprint 7b: a v0.1/7a database with data goes to v3. Every sequence that has issued a number
@@ -303,7 +310,8 @@ fn v2_database_migrates_to_v3_freezing_every_numbered_sequence() {
 
     // Exactly the numbered sequences, from the backfill. `C` has no rows but issued a number.
     assert_eq!(sequences::frozen_keys(&conn, "pp").unwrap(), [""]);
-    assert_eq!(sequences::frozen_keys(&conn, "pf").unwrap(), ["", "A", "B", "C"]);
+    assert_eq!(sequences::frozen_keys(&conn, "pf").unwrap(), ["", "A", "B", "C", "D"]);
+    assert_eq!(sequences::frozen_keys(&conn, "pz").unwrap(), [""]);
     assert!(sequences::frozen_keys(&conn, "pe").unwrap().is_empty(), "nothing issued, nothing frozen");
     let sources: Vec<String> =
         conn.prepare("SELECT DISTINCT source FROM sequence_freeze").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
@@ -312,7 +320,7 @@ fn v2_database_migrates_to_v3_freezing_every_numbered_sequence() {
     assert!(stamp.len() == 24 && stamp.ends_with('Z') && stamp.contains('T'), "RFC 3339 UTC ms: {stamp}");
 
     // Nothing else changed: rows, counters, refs.
-    for (table, n) in [("project", 3), ("fraction", 4), ("plan", 2), ("observation", 8), ("photo", 1), ("setting", 1)] {
+    for (table, n) in [("project", 4), ("fraction", 4), ("plan", 2), ("observation", 9), ("photo", 1), ("setting", 1)] {
         assert_eq!(common::count(&conn, table), n, "{table}");
     }
     let expected: Vec<(String, String)> = V2_REFS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
@@ -351,7 +359,7 @@ fn v2_to_v3_writes_a_v2_backup_first() {
     let v: i64 = bconn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, 2);
     assert!(table_names(&bconn).iter().all(|t| t != "sequence_freeze"));
-    for (table, n) in [("project", 3), ("fraction", 4), ("observation", 8), ("photo", 1), ("setting", 1)] {
+    for (table, n) in [("project", 4), ("fraction", 4), ("observation", 9), ("photo", 1), ("setting", 1)] {
         assert_eq!(common::count(&bconn, table), n, "backup {table}");
     }
     let rows: Vec<(String, String, i64)> = bconn
@@ -361,7 +369,7 @@ fn v2_to_v3_writes_a_v2_backup_first() {
         .unwrap()
         .map(|r| r.unwrap())
         .collect();
-    let want: Vec<(String, String, i64)> = [("a1", "A", 1), ("a2", "A", 2), ("b1", "B", 1), ("n1", "", 1), ("n2", "", 2), ("p1", "", 1), ("p2", "", 2), ("p4", "", 4)]
+    let want: Vec<(String, String, i64)> = [("a1", "A", 1), ("a2", "A", 2), ("b1", "B", 1), ("d1", "D", 1), ("n1", "", 1), ("n2", "", 2), ("p1", "", 1), ("p2", "", 2), ("p4", "", 4)]
         .iter()
         .map(|(a, b, c)| (a.to_string(), b.to_string(), *c))
         .collect();
