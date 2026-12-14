@@ -961,3 +961,109 @@ Tests: Rust 171 (169 before the review); mutation checks: the v0.1 PDF without i
 
 **Open after 7a.** The client's view of the history, the order and the filenames; the Windows results; the P30 results above; the native Back fix if the recreation case matters; visits and the numbering answers above (7b). **Sprint 8:** the must-fix in finding 4 above.
 
+**Numbering answers applied in Sprint 7b: D-031** (migration 3, renumbering until the first report). Visits move to 7c.
+
+## D-031: Sprint 7b, migration 3: numbers renumber gaplessly until the first report, then freeze (2026-12-14 …)
+**Context.** The client's answers of 2026-12-13 (plan §0, D-030):
+- **Renumbering after a delete.** Automatic and gapless until the first report, fixed afterwards.
+- **Scope after the first number.** It stays locked, with a clearer message in Definições.
+
+Until now a deleted number was never reused (D-017, D-020): deleting `LAM-A-02` left `01, 03`. Approved plan: `docs/sprint-7-plan.md`, Part 7b. Branch `sprint-7b`, PR #12. The PR has a database migration, so it gets a super review before the merge, set up by Martín. Visits and follow-ups move to **7c**.
+
+**Martín's decisions (plan review, 2026-12-14):**
+1. **The freeze is written when the report reads its refs**, in the transaction of `collect` and under the database lock. No ref the PDF prints can change during the ≈ 20 s render. A run that fails or is killed after that point still freezes, which errs on the safe side: gaps stay.
+2. **Migration 3 freezes every sequence that has issued a number** (it has an observation, or its counter is past 1). Reports of v0.1/7a may have been sent, and the database has no record of them.
+3. **The scope lock stays "any counter > 1".** Before any report, deleting every observation returns the counters to 1, and the scope can change again. After a report the lock is for good, because a frozen counter never goes back.
+
+**His additions at approval:**
+- `sequence_freeze.seq_key` has the same collation as the sequence's UNIQUE, with a mixed-case test.
+- `collect` freezes only through `checkflat_core::repo::sequences::freeze`.
+- This D-031 and the PR say the following plainly.
+
+**For the client: existing sequences are frozen by migration 3.** Every sequence that already has numbers when this build is installed (every project of the preview) keeps its numbers and its gaps, as before. Renumbering applies only to sequences with no numbers yet:
+- a new project;
+- a new fraction in a project numbered per fraction;
+- the first observation without a fraction in such a project.
+
+It applies until the first report that includes that sequence.
+
+**What this replaces.**
+- D-017's "a deleted number is never reused" now holds **once the sequence is frozen**.
+- D-020's scope lock can be released by a project whose numbers were all deleted before any report.
+- D-020's fraction delete ("only if it never issued a number") follows the same rule: a fraction whose only provisional observation was deleted has its counter back at 1 and can be deleted.
+
+**Outcome.**
+- **A sequence** is a project's `(project_id, seq_key)`: `''` for numbers per project and for the blank fraction, otherwise the fraction code. This is the same key as `UNIQUE(project_id, seq_key, seq)` (D-020, D-030).
+- **Migration 3** (`migrations::SQL_V3`) is additive:
+  - The new table is `sequence_freeze(project_id → project ON DELETE CASCADE, seq_key TEXT COLLATE NOCASE, frozen_at, source 'report'|'migration', PRIMARY KEY(project_id, seq_key))`.
+  - The backfill is three `INSERT OR IGNORE` statements: the distinct sequences of the observations; `''` of each project with `next_seq > 1`; each fraction with `next_seq > 1` in a project numbered per fraction. Each statement has a sequence in the test fixture that only it freezes: a code the fraction list lacks, a project whose numbers were all deleted, and a fraction whose only observation was deleted.
+  - There is no `foreign_key_check()`: nothing is rebuilt, and a v2 file with an old dangling row must not stop the app from starting.
+  - D-008's backup fires unchanged and writes `checkflat.db.bak-v2`.
+  - A table keyed by `seq_key`, rather than columns on `project`/`fraction`, because the blank sequence and imported codes missing from the list have no row of their own. `seq_key` is never rewritten while a number exists, which is what the scope lock guarantees.
+- **Collation (Martín's addition).** Both `observation.seq_key` and `sequence_freeze.seq_key` are `NOCASE`. A test reads the collation of `seq_key` in both unique indexes (`PRAGMA index_xinfo`). Another test, with mixed-case codes, checks three things: `a`, then `A`, is one fraction and one sequence; a freeze under the other spelling is the same row and makes the observations non-provisional; and rows that carry `b` beside a list entry `B` (an import) are frozen by `B`. The codes are canonical (`fractions::ensure`) and SQLite's NOCASE folds ASCII only, so a non-ASCII case difference cannot reach either column (D-020).
+- **Core** (`repo::sequences`):
+  - `freeze` (`INSERT OR IGNORE`, so the first freeze's time and source are kept), `is_frozen` and `frozen_keys`.
+  - `Counter`, the one place the rule "`project.next_seq` for `''`, the fraction row for a named key under per-fraction numbering" is written. `peek_seq` and `assign_ref` now use it.
+- **`delete_pin`** is one transaction:
+  1. Read the row and its photo files, then delete the row.
+  2. If the sequence is not frozen, `renumber`: the sequence's rows `ORDER BY seq` take ranks 1..n, one row at a time and ascending, and only rows that move get a new `updated_at`. The counter becomes n + 1 and `project.updated_at` is touched.
+  3. Commit, then remove the files (D-010).
+
+  SQLite checks the UNIQUE per row, so the order matters: a row's rank is never above its number, so its new slot is always free. Ranking also closes an older gap. If the renumber fails, the delete rolls back (tested with a trigger).
+- **`delete_effect(id)`** returns `{ ref, provisional, after, nextRef }`: how many observations come after it in its sequence on every plan, and the first of them. `Observation` gains `seqKey` and `provisional` (no freeze row for its sequence, computed in the `SELECT`).
+- **Report.** `checkflat_report::collect` opens a transaction, reads as before, freezes the distinct `seq_key` of the observations it returns (`source 'report'`), and commits.
+  - Numbered per project, any subset freezes `''`: the whole project.
+  - Numbered per fraction, only the included fractions are frozen, plus `''` when observations without a fraction are in the report.
+  - A report with no observations freezes nothing. A refused selection rolls back.
+  - Deleting a report (`reports::delete`) never touches the table; only a project delete removes the rows (cascade).
+  - A test checks that no source file of the report crate names `sequence_freeze` (Martín's addition).
+  - **For 7c:** the closed section will be read by the same `collect`, so closed observations freeze too.
+- **Command** `pin_delete_effect(id)`. `delete_pin` is unchanged.
+- **UI** (EN/PT):
+  - **Marker.** "provisório" / "provisional" in small grey italics beside refs that can still change, with a title explaining it ("…until the first report that includes it"). It appears in the observation list, on the edit sheet ("Ref.: LAM-A-02 provisório"), in the plan's pin bar and in the pin list. It does not appear on the plan's pin markers (too small), on the new-observation preview (no number exists yet) or in the report (every printed ref is frozen).
+  - **Delete confirmation** (`viewer/deleteMessage.ts`), depending on the effect:
+    - frozen: "O número não será reutilizado." (unchanged);
+    - provisional with later numbers: "Os números ainda são provisórios: as {count} observações seguintes recuam um número ({next} passa a {ref}…)." With one later number: "{next} passa a {ref}.";
+    - provisional and last: "a próxima observação volta a ter o número {ref}."
+
+    After a delete the plan screen re-reads its pins, so the labels change at once.
+  - **Definições** keeps the lock and says why: "Não pode ser alterado: já foram atribuídos números. Mudar o âmbito obrigaria a renumerar todas as observações, e as referências deixariam de coincidir com as de relatórios já enviados. Para numerar de outra forma, crie um projeto novo." The observation count was dropped: it can be 0 while the scope is locked. `error.scope_locked` gives the same reason in short.
+- **Tests: Rust 187 (171 on `main`), frontend 164 (160).** `pnpm check`, `cargo test --workspace --all-features`, clippy `-D warnings` clean.
+  - New `crates/checkflat-core/tests/sequences.rs`: per project across two plans, in creation order; per fraction with the blank sequence; the last number issued again; a frozen sequence's gap and counter; durability and cascade; mixed case; 30 numbers with the first deleted; `delete_effect`; rollback.
+  - New `crates/checkflat-report/tests/freeze.rs`: `[A]`, `[""]`, a fraction with no observations, all fractions; per project; refused selections; the printed refs after a later delete and after the report's delete; the no-freeze-SQL guard.
+  - `tests/migrations.rs`: a real v2 file (written with migrations 1 + 2) → v3, with the freeze rows exactly as decision 2 says, every row and ref unchanged, and a gap kept by a delete in a migrated sequence; the `.bak-v2` contents; v1 → v3; the collation check.
+  - The tests of D-017/D-020 that deleted numbers in fresh projects now freeze first, and gained the provisional case (the lock and the fraction delete released before any report).
+- **Mutation-checked** (each fails at least one test):
+  - no renumber;
+  - the frozen check skipped in `delete_pin`;
+  - a descending shift (hits the UNIQUE);
+  - each of the three backfill statements removed. The observation statement first survived, because every fixture sequence also had a counter past 1; the fixture gained a sequence only that statement freezes;
+  - no freeze in `collect`;
+  - `reports::delete` clearing the project's freezes.
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-14).** The 7a checks' data was backed up first (tar of `projects`, `checkflat.db`, `reports`). The app was driven by DevTools over the WebView socket (clicks, and `invoke` to create test projects from the app's own plan and photo files). Screenshots were taken with `adb exec-out screencap` of the emulator only. The P30 was attached and was not touched.
+
+| # | Check | Result |
+|---|---|---|
+| E1 | 7a debug build (v2, projects "Test" 51 observations, "Nuance Alvalade" per fraction with `''` 1–3 and `A` 1–2, "Obra" with no numbers) → this build over it, data kept | ✅ `user_version 3`, `integrity_check` ok, `foreign_key_check` empty. Frozen: "Test" `''`, "Nuance" `''` and `A` (`source migration`); "Obra" not. `checkflat.db.bak-v2` (v2, 56 observations). No "provisório" in the list. Deleting LAM-02 asked "…O número não será reutilizado."; then LAM-01, LAM-03 (gap kept), counter 4 |
+| E2 | a new project numbered per fraction: A 01–03, blank 01–02 | ✅ "provisório" on every row of the list, in the pin bar and on the edit sheet. Deleting LAM-A-02 asked "…Os números ainda são provisórios: LAM-A-03 passa a LAM-A-02."; then LAM-A-03 → LAM-A-02 on the plan's marker, the pin list and the sheet; database `A` 1–2, counter 3 |
+| E3 | a report on A only (the chip) | ✅ PDF "Frações: A", `LAM-A-01`, `LAM-A-02`; frozen `A` only (`source report`). The A rows lost the marker, the blank rows kept it. Deleting blank `LAM-01` renumbered `LAM-02` → `LAM-01`; deleting `LAM-A-01` asked "…não será reutilizado." and left `LAM-A-02` |
+| E4 | delete that report from the history, restart | ✅ the history is empty and its files are gone; `A` still frozen, `LAM-A-02` without a marker. The last blank number asked "…a próxima observação volta a ter o número LAM-01." (cancelled) |
+| E5 | kill 2 s into a report run (no PDF yet) | ✅ the blank sequence is frozen (decision 1); no report in the history; Generate enabled after the restart |
+| E6 | a project numbered per project, two observations, both deleted before any report | ✅ locked with two numbers, unlocked after the deletes (`nextSeq` 1); Definições offered both scopes and saved "por fração" |
+| E7 | Definições of a locked project at 360 CSS px (`wm density 480`) with `font_scale 1.3`, PT and EN | ✅ the new text wraps inside the card with no horizontal overflow; both settings reset afterwards |
+
+Seen in E2, not changed (it predates 7b): a long ref wraps at its hyphen in the pin bar and the dialog at 360 CSS px ("LAM-A-" / "02").
+
+**P30 checklist (Martín, by touch; the CI release build installed over build 91 with `adb install -r`, data kept).** Results pending.
+1. **Upgrade:** the projects open, with no "provisório" anywhere on existing projects. Delete one observation in the middle of an existing project: the question says "O número não será reutilizado." and the gap stays.
+2. **A new project numbered per fraction** with three observations in one fraction: each says "provisório" in Observações, on the plan and in Editar. Delete the middle one: the question names the shift ("…passa a…"), and afterwards the last one has the middle number on the plan and in the list.
+3. **A report on that fraction only:** "provisório" disappears from that fraction's observations. Delete one: "não será reutilizado", and the gap stays.
+4. **Delete that report** from Relatórios and restart: still no "provisório" on that fraction.
+5. **Definições** of a project with numbers: the new text under "Os números contam", at the largest system font size too.
+
+**Windows: CI only.** The core and report tests, the migration tests included, run on `windows-latest`. Results pending the preview. **Added to D-029's checklist:** (17) installing this build over the preview's keeps the projects, and `checkflat.db.bak-v2` appears next to `checkflat.db` in `%APPDATA%\com.checkflat.app`; (18) "provisório" and the delete question with a mouse.
+
+**CI** (PR #12): pending.
+
+**Super review.** Pending (Martín sets it up). The focus is listed in the PR description.
