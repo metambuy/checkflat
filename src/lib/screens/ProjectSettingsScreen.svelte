@@ -129,7 +129,7 @@
         <label class="radio"><input type="radio" name="scope" value="project" bind:group={scope} disabled={project.scopeLocked} /> {t("settings.scope_project")}</label>
         <label class="radio"><input type="radio" name="scope" value="fraction" bind:group={scope} disabled={project.scopeLocked} /> {t("settings.scope_fraction")}</label>
         {#if project.scopeLocked}
-          <p class="muted">{t("settings.scope_locked", { count: project.observationCount })}</p>
+          <p class="muted">{t("settings.scope_locked")}</p>
         {/if}
       </fieldset>
       <p class="preview" class:bad={otherError !== null} aria-live="polite">

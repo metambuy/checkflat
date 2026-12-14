@@ -180,7 +180,7 @@
     <h2>{editing ? t("sheet.title_edit") : t("sheet.title")}</h2>
     <ErrorBanner error={error ?? photoError} ondismiss={() => { ondismiss(); photoError = null; }} />
     {#if observation}
-      <p class="preview">{t("sheet.will_be", { ref: observation.ref })}</p>
+      <p class="preview">{t("sheet.will_be", { ref: observation.ref })}{#if observation.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</p>
     {:else}
       <label>
         {t("sheet.fraction")}

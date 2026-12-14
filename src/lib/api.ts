@@ -30,7 +30,10 @@ export interface Project {
   /** Whether sequence numbers run per project or per fraction (D-020). */
   seqScope: Scope;
   nextSeq: number;
-  /** The scope can no longer change: a number has been issued (even if every pin was deleted since). */
+  /**
+   * The scope can no longer change: a number is issued. After the first report this is for good;
+   * before it, deleting every observation returns the counters to 1 and unlocks it (D-031).
+   */
   scopeLocked: boolean;
   observationCount: number;
   createdAt: string;
@@ -72,6 +75,10 @@ export interface Observation {
   /** Fraction code (canonical spelling); "" when none. */
   fraction: string;
   seq: number;
+  /** The sequence the number belongs to: "" (per project, or no fraction) or the fraction code. */
+  seqKey: string;
+  /** No generated report has included its sequence yet: deleting an earlier observation in it renumbers this one (D-031). */
+  provisional: boolean;
   /** Full displayed ref, computed by the backend from the project's template (e.g. "LAM-A-03"). */
   ref: string;
   /** Short pin-marker label: "3" (numbers per project) or "A-03" (per fraction). */
@@ -84,6 +91,17 @@ export interface Observation {
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+/** What deleting an observation would do to the numbers (D-031). */
+export interface DeleteEffect {
+  /** Its ref as it is now. */
+  ref: string;
+  /** Its sequence is not frozen yet: the numbers after it move down by one. */
+  provisional: boolean;
+  /** Observations after it in its sequence, on every plan. */
+  after: number;
+  /** The first of them, by its ref as it is now; null when it is the last. */
+  nextRef: string | null;
 }
 /**
  * A row of the observation list: the observation, its plan's title and its first photo. `photoId` is
@@ -258,7 +276,10 @@ export const api = {
   /** The ref the next observation in `fraction` would get (stored settings). */
   previewRef: (projectId: string, fraction: string) => invoke<string>("preview_ref", { projectId, fraction }),
   movePin: (id: string, x: number, y: number) => invoke<Observation>("move_pin", { id, x, y }),
+  /** Deletes a pin; in a provisional sequence the later numbers move down (re-read the pins). */
   deletePin: (id: string) => invoke<void>("delete_pin", { id }),
+  /** What deleting a pin would do to the numbers, for the confirmation (D-031). */
+  pinDeleteEffect: (id: string) => invoke<DeleteEffect>("pin_delete_effect", { id }),
   planTilesInfo: (planId: string) => invoke<TileInfo>("plan_tiles_info", { planId }),
   /** `data` is base64 WebP (Android IPC would send a Uint8Array as a JSON number array). */
   writePlanTile: (planId: string, size: number, x: number, y: number, data: string) =>
