@@ -1064,6 +1064,8 @@ Seen in E2, not changed (it predates 7b): a long ref wraps at its hyphen in the 
 
 **Windows: CI only.** The core and report tests, the migration tests included, run on `windows-latest`. Results pending the preview. **Added to D-029's checklist:** (17) installing this build over the preview's keeps the projects, and `checkflat.db.bak-v2` appears next to `checkflat.db` in `%APPDATA%\com.checkflat.app`; (18) "provisório" and the delete question with a mouse.
 
-**CI** (PR #12): pending.
+**CI** (PR #12): run 95 (head `c0a91f2`): checks (Rust 187 passed), the signed release APK (no `dev_seed_observations`; `FileProvider OK … cache-path|captures/ cache-path|reports/`) and the Windows installer (core and report tests, migrations included) green. APK **38,827,050 B, +28.8 KB over run 91** (38,797,546 B, 7a).
+- The Android job failed twice before that (runs 93 and 95's first attempt), both times in Gradle's dependency download: Maven Central answered `429 Too Many Requests` for `kotlin-stdlib` 2.0.21, before any of our code was packaged. A re-run of the job passed. Nothing in this PR touches Gradle. If the rate limit comes back, a Gradle dependency cache in CI is the fix (not done: outside the plan).
+- The commits after run 95 change docs only.
 
 **Super review.** Pending (Martín sets it up). The focus is listed in the PR description.
