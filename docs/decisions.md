@@ -1055,7 +1055,7 @@ It applies until the first report that includes that sequence.
 
 Seen in E2, not changed then (it predates 7b): a long ref wraps at its hyphen in the pin bar and the dialog at 360 CSS px ("LAM-A-" / "02"). Fixed after the review (item 7 below).
 
-**P30 checklist (Martín, by touch; the CI release build installed over build 91 with `adb install -r`, data kept).** Results pending.
+**P30 checklist (Martín, by touch; the CI release build installed over build 91 with `adb install -r`, data kept).** Results: items 1–5 and the two added after the reviews (6 and 7, at the end of this entry) ✅, all seven passed (reported by Martín, 2026-12-15, on the final build, run 100).
 1. **Upgrade:** the projects open, with no "provisório" anywhere on existing projects. Delete one observation in the middle of an existing project: the question says "O número não será reutilizado." and the gap stays.
 2. **A new project numbered per fraction** with three observations in one fraction: each says "provisório" in Observações, on the plan and in Editar. Delete the middle one: the question names the shift ("…passa a…"), and afterwards the last one has the middle number on the plan and in the list.
 3. **A report on that fraction only:** "provisório" disappears from that fraction's observations. Delete one: "não será reutilizado", and the gap stays.
@@ -1068,7 +1068,7 @@ Seen in E2, not changed then (it predates 7b): a long ref wraps at its hyphen in
 - The Android job failed twice before that (runs 94 and 95's first attempt), both times in Gradle's dependency download: Maven Central answered `429 Too Many Requests` for `kotlin-stdlib` 2.0.21, before any of our code was packaged. A re-run of the job passed. Nothing in this PR touches Gradle. If the rate limit comes back, a Gradle dependency cache in CI is the fix (not done: outside the plan).
 - The commits after run 95 change docs only.
 
-**Super review.** Pending (Martín sets it up). The focus is listed in the PR description.
+**Super review.** Done on 2026-12-15 (both reviews are below). The focus is listed in the PR description.
 
 **Review of PR #12 (2026-12-15).** Asked for as `/code-review ultra 12` with Martín's six focus points. It ran as a local review in the session (one agent, on head `091cda6`), not as the cloud multi-agent review. Martín runs the cloud ultra review on the final head himself. **Focus points 1–5 held:** migration 3's backfill, `.bak-v2` first, v1/v2 → v3; renumbering in one transaction, ascending, counter n + 1, only that sequence, files after the commit; the freeze in `collect`, through `sequences::freeze` only, with the right keys, nothing on a refused or empty selection, no unfreeze; NOCASE everywhere a key is compared; the lock's release rule. Two of point 1's claims rested on the code alone and are now tested (item 6). Point 6 (UI) had the findings below. Each fix is its own commit with a regression test, and each test fails without the fix (mutation-checked).
 1. **Fixed (important): the delete question named the wrong new ref under per-project numbering.** One sequence holds several fractions, so the next observation keeps its fraction and only takes the number. Deleting `LAM-03` said "LAM-A-04 passa a LAM-03"; it becomes `LAM-A-03`. `delete_effect` now returns `nextNewRef`: the next observation's fraction with the rank `renumber` gives it (equal to `nextRef` when frozen). Both shift texts use it ("{next} passa a {nextNew}"). Tests: `delete_effect_names_the_next_ref_with_its_own_fraction` (blank → A, then A → B, each checked against the delete) and the EN/PT texts.
@@ -1102,3 +1102,7 @@ Items 3 and 5 are races, covered by the unit tests only.
 **Final CI:** run 99 (head `4180fe8`, the two fixes and the record above), green on its first attempt. Checks: Rust 191, frontend 176, clippy. Signed release APK: no `dev_seed_observations`, the narrow FileProvider only. Windows installer green. APK **38,830,378 B** (+612 B over run 98). The commit that adds this paragraph changes docs only. CI runs on every push to the PR, because `paths-ignore` compares the whole PR diff, so the run on that final head (run 100) builds the same code. Its APK is the one for the P30 checklist.
 
 **P30 checklist, added:** 6. In a project numbered per project, with observations without a fraction followed by one in a fraction: delete the last one without a fraction. The question names the next one with its own fraction ("LAM-A-04 passa a LAM-A-03"). 7. At the phone's normal font size: a selected pin's bar shows the whole ref and "provisório" under it.
+
+**P30 result (Martín, 2026-12-15): all seven items passed** on the final build, CI run 100 (head `7ffba35`, green on all three jobs, APK 38,830,378 B). The commit that adds this result changes docs only.
+
+**Open after 7b.** The Windows results (D-029's checklist, items 17–18 included), pending the preview. **Sprint 8:** the must-fix in finding 8 above.
