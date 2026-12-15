@@ -308,10 +308,20 @@ pub struct DeleteEffect {
 
 pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
     let obs = get(conn, id)?;
-    let mut stmt = conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.seq_key = ?2 AND o.seq > ?3 ORDER BY o.seq"))?;
-    let after: Vec<Observation> =
-        stmt.query_map(params![obs.project_id, obs.seq_key, obs.seq], row_to_observation)?.collect::<rusqlite::Result<_>>()?;
-    let next = after.first();
+    // A count and the first row only: a long sequence must not be built row by row under the lock.
+    let after: i64 = conn.query_row(
+        "SELECT count(*) FROM observation WHERE project_id = ?1 AND seq_key = ?2 AND seq > ?3",
+        params![obs.project_id, obs.seq_key, obs.seq],
+        |r| r.get(0),
+    )?;
+    let next: Option<Observation> = conn
+        .query_row(
+            &format!("{SELECT} WHERE o.project_id = ?1 AND o.seq_key = ?2 AND o.seq > ?3 ORDER BY o.seq LIMIT 1"),
+            params![obs.project_id, obs.seq_key, obs.seq],
+            row_to_observation,
+        )
+        .optional()?;
+    let next = next.as_ref();
     // `renumber` ranks the sequence, so after the delete its place (the next one, or the next
     // number issued) takes the deleted one's rank: how many rows are at or before it now.
     let rank = if obs.provisional {
@@ -333,7 +343,7 @@ pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
     };
     Ok(DeleteEffect {
         provisional: obs.provisional,
-        after: after.len() as i64,
+        after,
         next_ref: next.map(|o| o.display_ref.clone()),
         next_new_ref,
         reissued_seq: if next.is_none() { rank } else { None },
