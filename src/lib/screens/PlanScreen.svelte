@@ -20,7 +20,7 @@
   import { ensureTiles, isComplete, viewable, type Progress } from "../viewer/tiles";
   import { backStep } from "../viewer/back";
   import { deleteMessage } from "../viewer/deleteMessage";
-  import { deletePinThenRefresh } from "../viewer/deletePin";
+  import { askDelete, deletePinThenRefresh } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
   import { listRoute } from "../list/rows";
   import Icon from "../components/Icon.svelte";
@@ -259,13 +259,17 @@
     jumpedId = null;
   }
 
-  async function askDelete(pin: Observation) {
-    try {
-      deleteEffect = await api.pinDeleteEffect(pin.id);
-      toDelete = pin;
-    } catch (e) {
-      error = asAppError(e);
-    }
+  /** The trash icon: reads what the delete would do, then asks, if that pin is still selected. */
+  function confirmDelete(pin: Observation) {
+    void askDelete(pin.id, {
+      effect: () => api.pinDeleteEffect(pin.id),
+      selectedId: () => selectedId,
+      open: (effect) => {
+        deleteEffect = effect;
+        toDelete = pin;
+      },
+      onError: (e) => (error = asAppError(e)),
+    });
   }
 
   function closeDelete() {
@@ -383,7 +387,7 @@
               <span class="grow hint" title={t("pin.label", { ref: selected.ref })}>{t("pin.label", { ref: selected.ref })}{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</span>
               <button class="icon" onclick={() => (sheet = "edit")} aria-label={t("pin.edit")} title={t("pin.edit")}><Icon name="edit" /></button>
               <button class="icon" onclick={startMove} aria-label={t("pin.move")} title={t("pin.move")}><Icon name="move" /></button>
-              <button class="icon danger" onclick={() => selected && askDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
+              <button class="icon danger" onclick={() => selected && confirmDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
               <button class="icon" onclick={() => (selectedId = null)} aria-label={t("common.close")} title={t("common.close")}><Icon name="close" /></button>
               <button class="primary add" onclick={startAdd} aria-label={t("pin.add")} title={t("pin.add")}>+</button>
             {:else}

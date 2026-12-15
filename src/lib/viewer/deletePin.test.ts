@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deletePinThenRefresh } from "./deletePin.ts";
+import { askDelete, deletePinThenRefresh } from "./deletePin.ts";
 
 type Pin = { id: string; ref: string };
 const before: Pin[] = [{ id: "a", ref: "LAM-01" }, { id: "b", ref: "LAM-02" }, { id: "c", ref: "LAM-03" }];
@@ -39,4 +39,36 @@ test("a failed delete changes nothing on screen", async () => {
   assert.equal(await r.done, false);
   assert.deepEqual(r.events, ["error:db"]);
   assert.equal(r.pins(), before);
+});
+
+// Review of PR 12, finding 5: the effect is read before the dialog opens; meanwhile the user may
+// select another pin or close the selection.
+const ask = async (selectedAfter: string | null, effect: () => Promise<string> = async () => "effect-of-x") => {
+  let selected: string | null = "x";
+  const opened: string[] = [];
+  const errors: string[] = [];
+  const done = askDelete("x", {
+    effect: async () => {
+      const e = await effect();
+      selected = selectedAfter; // the user acted while the effect was on its way
+      return e;
+    },
+    selectedId: () => selected,
+    open: (e) => void opened.push(e),
+    onError: (e) => void errors.push((e as Error).message),
+  });
+  return { ok: await done, opened, errors };
+};
+
+test("the delete dialog opens when the same pin is still selected", async () => {
+  assert.deepEqual(await ask("x"), { ok: true, opened: ["effect-of-x"], errors: [] });
+});
+
+test("the delete dialog stays closed when another pin, or none, was selected meanwhile", async () => {
+  assert.deepEqual(await ask("y"), { ok: false, opened: [], errors: [] });
+  assert.deepEqual(await ask(null), { ok: false, opened: [], errors: [] });
+});
+
+test("a failed effect read shows the error and opens nothing", async () => {
+  assert.deepEqual(await ask("x", async () => { throw new Error("ipc"); }), { ok: false, opened: [], errors: ["ipc"] });
 });
