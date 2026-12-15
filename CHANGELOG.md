@@ -16,7 +16,8 @@
   - Refs no longer break at their hyphen on narrow screens. The selected pin's bar shows the ref alone, so "provisório" fits under it.
   - Two migration tests were added: a failed update keeps the database as it was, and an old broken row doesn't stop the app from starting.
   - Logged for Sprint 8: imported fraction codes with no fraction entry.
-  - Tests: Rust 191, frontend 175.
+  - Cloud review: the delete question no longer opens over an edit or a move of the same pin, and preparing it reads only the first later observation.
+  - Tests: Rust 191, frontend 176.
 
 ## Sprint 7a — 2026-12-02 (client feedback from the v0.1 preview; D-030)
 - **One project per building, fractions as its sub-items.** The project screen has a **Fractions** card: each fraction with its open observations ("Sem fração" first, when such observations exist); a tap opens the observation list filtered to it (which gets a "Sem fração" chip). Fractions are in natural order (`2E` before `10A`).

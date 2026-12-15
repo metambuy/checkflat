@@ -1091,4 +1091,12 @@ Items 3 and 5 are races, covered by the unit tests only.
 
 **Tests after the review: Rust 191, frontend 175.** `pnpm check`, `cargo test --workspace --all-features`, clippy `-D warnings` clean.
 
+**CI after the review:** run 98 (head `2e8221a`), green on its second attempt. Checks: Rust 191, frontend 175, clippy. Signed release APK: no `dev_seed_observations`, the narrow FileProvider only. The Windows installer's core and report tests passed. APK **38,829,766 B** (+2.7 KB over run 95). The first attempt's Android job failed in Gradle's dependency download (Maven Central `429 Too Many Requests` for `kotlin-stdlib` 2.0.21), before any of our code was built, as in runs 94/95. The re-run of that job passed.
+
+**Cloud review of PR #12 (`/ultrareview 12`, run by Martín on head `2e8221a`, 2026-12-15): two nits, both fixed.**
+1. **Fixed: the delete dialog could open over an edit or a move of the same pin.** While `pin_delete_effect` is read (longer while a report's `collect` holds the database lock), the pin bar's Edit and Move stay usable and keep the selection. The finding-5 check passed, and the dialog opened over the sheet or the move. Confirming deleted the pin under it: a move then confirmed `NotFound`; the edit sheet stayed open with no pin, and its stored draft named a deleted observation. `askDelete` now also requires `nothingStarted`: no sheet open, no move started, no save running. The test covers each of the three, and fails without the check. The wait itself came with 7b's delete question (`f649415`), not with finding 5's fix.
+2. **Fixed: `delete_effect` built a full observation for every later row of the sequence.** That meant a freeze subquery, a template parse, a ref and a marker render, all under the database lock, and it used only the count and the first row. It is now `count(*)` plus the same SELECT with `LIMIT 1`. The result is the same. The existing `delete_effect` tests cover it: an off-by-one count, or the last row instead of the first, fails two of them.
+
+**Tests after the cloud review: Rust 191, frontend 176.** `pnpm check`, `cargo test --workspace --all-features`, clippy `-D warnings` clean.
+
 **P30 checklist, added:** 6. In a project numbered per project, with observations without a fraction followed by one in a fraction: delete the last one without a fraction. The question names the next one with its own fraction ("LAM-A-04 passa a LAM-A-03"). 7. At the phone's normal font size: a selected pin's bar shows the whole ref and "provisório" under it.
