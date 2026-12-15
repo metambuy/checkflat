@@ -1099,4 +1099,6 @@ Items 3 and 5 are races, covered by the unit tests only.
 
 **Tests after the cloud review: Rust 191, frontend 176.** `pnpm check`, `cargo test --workspace --all-features`, clippy `-D warnings` clean.
 
+**Final CI:** run 99 (head `4180fe8`, the two fixes and the record above), green on its first attempt. Checks: Rust 191, frontend 176, clippy. Signed release APK: no `dev_seed_observations`, the narrow FileProvider only. Windows installer green. APK **38,830,378 B** (+612 B over run 98). The commit that adds this paragraph changes docs only. CI runs on every push to the PR, because `paths-ignore` compares the whole PR diff, so the run on that final head (run 100) builds the same code. Its APK is the one for the P30 checklist.
+
 **P30 checklist, added:** 6. In a project numbered per project, with observations without a fraction followed by one in a fraction: delete the last one without a fraction. The question names the next one with its own fraction ("LAM-A-04 passa a LAM-A-03"). 7. At the phone's normal font size: a selected pin's bar shows the whole ref and "provisório" under it.
