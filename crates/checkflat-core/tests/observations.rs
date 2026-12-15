@@ -3,6 +3,7 @@ mod common;
 use checkflat_core::error::CodeProblem;
 use checkflat_core::models::Plan;
 use checkflat_core::refs::Scope;
+use checkflat_core::repo::sequences::{self, FreezeSource};
 use checkflat_core::repo::{fractions, observations, plans, projects};
 use checkflat_core::rusqlite::Connection;
 use checkflat_core::{db, pdf, CoreError};
@@ -24,6 +25,11 @@ fn setup_fraction_scope(data: &Path) -> (Connection, Plan) {
     let (conn, plan) = setup(data);
     projects::update_ref_settings(&conn, &plan.project_id, "LAM", TEMPLATE, Scope::Fraction).unwrap();
     (conn, plan)
+}
+
+/// What a generated report does to the sequences it includes (D-031).
+fn freeze(conn: &Connection, project_id: &str, keys: &[&str]) {
+    sequences::freeze(conn, project_id, keys.iter().copied(), FreezeSource::Report).unwrap();
 }
 
 fn next_seq(conn: &Connection, project_id: &str) -> i64 {
@@ -112,7 +118,8 @@ fn a_blank_fraction_has_its_own_sequence_in_fraction_scope() {
     assert_eq!(keys, [("".to_string(), 1), ("".to_string(), 2), ("A".to_string(), 1), ("A".to_string(), 2)]);
     // Uniqueness: a second blank number 1 is refused by the database.
     assert!(common::insert_observation_in(&conn, "dup", &pid, &plan.id, "", 1, None).is_err());
-    // Deleted numbers are not reused, as everywhere (D-017).
+    // Once frozen, deleted numbers are not reused, as everywhere (D-017, D-031).
+    freeze(&conn, &pid, &[""]);
     observations::delete_pin(&conn, dir.path(), &b2.id).unwrap();
     assert_eq!(create(&conn, &plan, "").unwrap().display_ref, "LAM-03");
     // Listed blank first, then by fraction.
@@ -232,12 +239,13 @@ fn numbers_never_collide_with_existing_ones() {
 }
 
 #[test]
-fn deleted_numbers_are_not_reused_in_either_scope() {
+fn deleted_numbers_are_not_reused_once_frozen_in_either_scope() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let (conn, plan) = setup(data);
     let a = create(&conn, &plan, "").unwrap();
     let b = create(&conn, &plan, "").unwrap();
+    freeze(&conn, &plan.project_id, &[""]);
     let moved = observations::move_pin(&conn, &a.id, 0.9, 0.8).unwrap();
     assert_eq!((moved.x_norm, moved.y_norm, moved.seq), (0.9, 0.8, 1));
     assert!(moved.updated_at >= a.updated_at);
@@ -251,6 +259,7 @@ fn deleted_numbers_are_not_reused_in_either_scope() {
     let dir2 = tempfile::tempdir().unwrap();
     let (conn, plan) = setup_fraction_scope(dir2.path());
     let a1 = create(&conn, &plan, "A").unwrap();
+    freeze(&conn, &plan.project_id, &["A"]);
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &a1.id).unwrap();
     assert_eq!(create(&conn, &plan, "A").unwrap().display_ref, "LAM-A-02");
     // Deleting every observation does not reset anything either.
@@ -267,9 +276,16 @@ fn fraction_delete_only_when_it_never_issued_a_number() {
     let a1 = create(&conn, &plan, "A").unwrap();
     let a = fractions::find(&conn, &plan.project_id, "a").unwrap().unwrap();
     assert!(matches!(fractions::delete(&conn, &a.id), Err(CoreError::FractionInUse { count: 1 })));
+    freeze(&conn, &plan.project_id, &["A"]);
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &a1.id).unwrap();
-    assert!(matches!(fractions::delete(&conn, &a.id), Err(CoreError::FractionInUse { count: 0 })), "issued a number once");
+    assert!(matches!(fractions::delete(&conn, &a.id), Err(CoreError::FractionInUse { count: 0 })), "issued a frozen number once");
     assert_eq!(create(&conn, &plan, "A").unwrap().display_ref, "LAM-A-02");
+    // Before any report the number was only provisional: deleting its one observation returns
+    // the counter to 1, and the fraction can go (D-031, the same rule as the scope lock).
+    let b1 = create(&conn, &plan, "B").unwrap();
+    let b = fractions::find(&conn, &plan.project_id, "B").unwrap().unwrap();
+    observations::delete_pin(&conn, &common::data_dir_of(&conn), &b1.id).unwrap();
+    fractions::delete(&conn, &b.id).unwrap();
     // A fraction added from settings and never used can go.
     let unused = fractions::add(&conn, &plan.project_id, "Z").unwrap();
     fractions::delete(&conn, &unused.id).unwrap();
@@ -316,20 +332,37 @@ fn scope_locks_once_a_number_was_issued() {
     let p = projects::update_ref_settings(&conn, &pid, "OBR", "{PROJ}#{SEQ:3}", Scope::Project).unwrap();
     assert_eq!(p.code, "OBR");
     assert_eq!(observations::get(&conn, &only.id).unwrap().display_ref, "OBR#001");
-    // Deleting the only observation keeps the lock: the number was issued.
+    // Before any report, deleting the only observation renumbers the counter back to 1: nothing
+    // is numbered and nothing was reported, so the scope can change again (decision 3, D-031).
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &only.id).unwrap();
     let p = projects::get(&conn, &pid).unwrap();
-    assert!((p.scope_locked, p.observation_count) == (true, 0));
+    assert!((p.scope_locked, p.numbers_frozen, p.observation_count, p.next_seq) == (false, false, 0, 1));
+    // After a report the lock is for good: a frozen counter never goes back. `numbers_frozen`
+    // tells the settings text which case it is (review of PR 12, finding 4).
+    let again = create(&conn, &plan, "").unwrap();
+    assert!((projects::get(&conn, &pid).unwrap().scope_locked, projects::get(&conn, &pid).unwrap().numbers_frozen) == (true, false));
+    freeze(&conn, &pid, &[""]);
+    assert!(projects::get(&conn, &pid).unwrap().numbers_frozen);
+    observations::delete_pin(&conn, &common::data_dir_of(&conn), &again.id).unwrap();
+    let p = projects::get(&conn, &pid).unwrap();
+    assert!((p.scope_locked, p.numbers_frozen, p.observation_count) == (true, true, 0));
     assert!(matches!(
         projects::update_ref_settings(&conn, &pid, "OBR", TEMPLATE, Scope::Fraction),
         Err(CoreError::ScopeLocked)
     ));
 
-    // Same in fraction scope: the fraction counter locks it.
+    // Same in fraction scope: the fraction counter locks it while it is past 1.
     let dir2 = tempfile::tempdir().unwrap();
     let (conn, plan) = setup_fraction_scope(dir2.path());
     let a1 = create(&conn, &plan, "A").unwrap();
+    let a2 = create(&conn, &plan, "A").unwrap();
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &a1.id).unwrap();
+    assert!(projects::get(&conn, &plan.project_id).unwrap().scope_locked, "A-01 is still issued");
+    observations::delete_pin(&conn, &common::data_dir_of(&conn), &a2.id).unwrap();
+    assert!(!projects::get(&conn, &plan.project_id).unwrap().scope_locked);
+    let a = create(&conn, &plan, "A").unwrap();
+    freeze(&conn, &plan.project_id, &["A"]);
+    observations::delete_pin(&conn, &common::data_dir_of(&conn), &a.id).unwrap();
     assert!(projects::get(&conn, &plan.project_id).unwrap().scope_locked);
 }
 

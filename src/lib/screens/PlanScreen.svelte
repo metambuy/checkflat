@@ -9,7 +9,7 @@
   // selects and centres that pin. The tile pyramid is generated here, in the foreground, the first
   // time the plan is opened (D-014).
   import { onMount, untrack } from "svelte";
-  import { api, asAppError, type AppError, type Observation, type Plan, type TileInfo, type TileManifest } from "../api";
+  import { api, asAppError, type AppError, type DeleteEffect, type Observation, type Plan, type TileInfo, type TileManifest } from "../api";
   import { t } from "../i18n.svelte";
   import { back, go, setBackHandler } from "../nav.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
@@ -19,6 +19,9 @@
   import { cancel, confirm, moveDraft, noDraft, sheetAfter, showsCreateSheet, startAdding, startMoving, tap, type DraftState, type SheetMode } from "../viewer/draft";
   import { ensureTiles, isComplete, viewable, type Progress } from "../viewer/tiles";
   import { backStep } from "../viewer/back";
+  import { deleteMessage } from "../viewer/deleteMessage";
+  import KeepRefs from "../components/KeepRefs.svelte";
+  import { askDelete, deletePinThenRefresh, nothingStarted } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
   import { listRoute } from "../list/rows";
   import Icon from "../components/Icon.svelte";
@@ -46,6 +49,8 @@
   let genFailed = $state(false);
   let error = $state<AppError | null>(null);
   let toDelete = $state<Observation | null>(null);
+  /** What the delete would do to the numbers (D-031); the dialog opens once it is known. */
+  let deleteEffect = $state<DeleteEffect | null>(null);
   let sheet = $state<SheetMode>(null);
   let editSaving = $state(false);
   let sheetError = $state<AppError | null>(null);
@@ -100,7 +105,7 @@
   onMount(() => {
     setBackHandler(() => {
       switch (backStep({ dialog: toDelete !== null, discard: confirmDiscard, sheet: sheet !== null, adding: ds.adding, draft: ds.draft !== null, saving: ds.saving || editSaving, selected: selectedId !== null && selectedId !== jumpedId })) {
-        case "dialog": toDelete = null; return true;
+        case "dialog": closeDelete(); return true;
         case "discard": confirmDiscard = false; return true; // keep editing
         case "busy": return true; // a save is in flight: Back does nothing
         case "sheet": requestCloseSheet(); return true;
@@ -255,17 +260,46 @@
     jumpedId = null;
   }
 
+  /** The trash icon: reads what the delete would do, then asks, if that pin is still selected and
+   * no sheet, move or save was started on it meanwhile. */
+  function confirmDelete(pin: Observation) {
+    void askDelete(pin.id, {
+      effect: () => api.pinDeleteEffect(pin.id),
+      selectedId: () => selectedId,
+      idle: () => nothingStarted({ sheetOpen: sheet !== null, moving: ds.moving, saving: ds.saving || editSaving }),
+      open: (effect) => {
+        deleteEffect = effect;
+        toDelete = pin;
+      },
+      onError: (e) => (error = asAppError(e)),
+    });
+  }
+
+  function closeDelete() {
+    toDelete = null;
+    deleteEffect = null;
+  }
+
+  function deleteText(e: DeleteEffect): string {
+    const m = deleteMessage(e);
+    return t(m.key, m.params);
+  }
+
   async function deletePin() {
     const pin = toDelete;
-    toDelete = null;
+    closeDelete();
     if (!pin) return;
-    try {
-      await api.deletePin(pin.id);
-      pins = pins.filter((o) => o.id !== pin.id);
-      if (selectedId === pin.id) selectedId = null;
-    } catch (e) {
-      error = asAppError(e);
-    }
+    // The pin leaves the list first; while its sequence is provisional the later numbers moved down
+    // (D-031), so the labels are re-read after. A failed re-read never brings the pin back.
+    await deletePinThenRefresh(pin.id, {
+      remove: () => api.deletePin(pin.id),
+      reread: () => api.listPins(planId),
+      setPins: (update) => (pins = update(pins)),
+      onDeleted: () => {
+        if (selectedId === pin.id) selectedId = null;
+      },
+      onError: (e) => (error = asAppError(e)),
+    });
   }
 
   function selectFromList(pin: Observation, jumped = false) {
@@ -353,10 +387,12 @@
               <span class="grow">{t("viewer.tap_hint")}</span>
               <button onclick={() => setDraft(cancel(ds))}>{t("common.cancel")}</button>
             {:else if selected}
-              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}>{t("pin.label", { ref: selected.ref })}</span>
+              <!-- The ref alone ("Pin" is in the title): a ref never breaks at its hyphen, and "Pin LAM-A-04"
+                   plus the provisional tag would need three lines at 360 px, past the two this bar allows. -->
+              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}><span class="nb">{selected.ref}</span>{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</span>
               <button class="icon" onclick={() => (sheet = "edit")} aria-label={t("pin.edit")} title={t("pin.edit")}><Icon name="edit" /></button>
               <button class="icon" onclick={startMove} aria-label={t("pin.move")} title={t("pin.move")}><Icon name="move" /></button>
-              <button class="icon danger" onclick={() => (toDelete = selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
+              <button class="icon danger" onclick={() => selected && confirmDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
               <button class="icon" onclick={() => (selectedId = null)} aria-label={t("common.close")} title={t("common.close")}><Icon name="close" /></button>
               <button class="primary add" onclick={startAdd} aria-label={t("pin.add")} title={t("pin.add")}>+</button>
             {:else}
@@ -375,7 +411,7 @@
         {:else}
           <ul class="list">
             {#each pins as pin (pin.id)}
-              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}>{t("pin.label", { ref: pin.ref })}</button></li>
+              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}><KeepRefs text={t("pin.label", { ref: pin.ref })} refs={[pin.ref]} />{#if pin.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</button></li>
             {/each}
           </ul>
         {/if}
@@ -398,12 +434,13 @@
     oncancel={() => (confirmDiscard = false)}
   />
   <ConfirmDialog
-    open={toDelete !== null}
-    message={toDelete ? t("pin.delete_confirm", { ref: toDelete.ref }) : ""}
+    open={toDelete !== null && deleteEffect !== null}
+    message={deleteEffect ? deleteText(deleteEffect) : ""}
+    keep={deleteEffect ? [deleteEffect.ref, deleteEffect.nextRef, deleteEffect.nextNewRef] : []}
     confirmLabel={t("common.delete")}
     danger
     onconfirm={deletePin}
-    oncancel={() => (toDelete = null)}
+    oncancel={closeDelete}
   />
 </div>
 

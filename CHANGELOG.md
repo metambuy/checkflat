@@ -1,5 +1,24 @@
 # Changelog
 
+## Sprint 7b: 2026-12-14 (numbering rule B, database migration 3; D-031)
+- **Numbers close up after a delete until the first report, and are fixed after it** (the client's answer of 2026-12-13). A sequence is the project when numbers run per project, otherwise each fraction and the observations without one. Until a generated report includes it, deleting an observation moves the later numbers of that sequence down by one (`LAM-A-03` becomes `LAM-A-02`) and the next new one takes the next free number. From the first report on, a deleted number is never reused, as before. Deleting a report does not change this.
+- **Existing projects are fixed from the start.** The update freezes every sequence that already has numbers, because those numbers may be in reports already sent. Renumbering applies only to sequences that get their first number after the update.
+- **"provisório"/"provisional"** beside a number that can still change: in the observation list, on the edit sheet and in the plan's pin bar and list.
+- **The delete question says what happens to the numbers:** "O número não será reutilizado." for a fixed number; "Os números ainda são provisórios: LAM-A-03 passa a LAM-A-02." (or "as 3 observações seguintes recuam um número…") for a provisional one; the plan shows the new labels at once.
+- **Definições explains why the numbering scope cannot change** once numbers exist (every ref would change and stop matching reports already sent; create a new project to number differently). A project whose observations were all deleted before any report can change its scope again.
+- **Database migration 3** (`sequence_freeze`), with the usual backup of the previous database (`checkflat.db.bak-v2`) before it runs.
+- Tests: Rust 187 (was 171), frontend 164 (was 160). Emulator checks E1–E7 in D-031; P30 and Windows results pending. A super review before the merge.
+- **Review of PR #12 (D-031):**
+  - When numbers run per project, the delete question names the next observation's own new ref ("LAM-A-04 passa a LAM-A-03", no longer "…a LAM-03").
+  - Deleting the last provisional number says the number goes to the next new observation in that sequence, without naming a ref.
+  - Definições says that deleting all observations frees the scope, until a report includes the numbers.
+  - A deleted pin no longer comes back on the plan when re-reading the pins fails, and the delete question no longer opens for a pin no longer selected.
+  - Refs no longer break at their hyphen on narrow screens. The selected pin's bar shows the ref alone, so "provisório" fits under it.
+  - Two migration tests were added: a failed update keeps the database as it was, and an old broken row doesn't stop the app from starting.
+  - Logged for Sprint 8: imported fraction codes with no fraction entry.
+  - Cloud review: the delete question no longer opens over an edit or a move of the same pin, and preparing it reads only the first later observation.
+  - Tests: Rust 191, frontend 176.
+
 ## Sprint 7a — 2026-12-02 (client feedback from the v0.1 preview; D-030)
 - **One project per building, fractions as its sub-items.** The project screen has a **Fractions** card: each fraction with its open observations ("Sem fração" first, when such observations exist); a tap opens the observation list filtered to it (which gets a "Sem fração" chip). Fractions are in natural order (`2E` before `10A`).
 - **Report per apartment, or any group, from one project.** Generate has fraction chips (all on by default); the cover lists the fractions included ("Frações: 1D, 2E" / "Todas") and the file name names them: `Obra - 1D, 2E - 2026-12-02 - PT.pdf` / `Obra - Todas - …`.

@@ -130,7 +130,7 @@
                 {/if}
               </span>
               <span class="text">
-                <span class="head"><strong class="ref">{row.ref}</strong>{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}</span>
+                <span class="head"><strong class="ref">{row.ref}</strong>{#if row.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}</span>
                 <span class="plan">{row.planTitle}</span>
                 <span class="desc">{descriptionStart(row.description)}</span>
               </span>
@@ -164,6 +164,7 @@
   .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 14px; line-height: 1.25; }
   .head { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
   .ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .head .prov { flex: none; margin-left: 0; }
   .frac { flex: none; font-size: 11px; padding: 0 7px; border-radius: 10px; background: #e3ebf7; color: #143c78; }
   .plan { color: #666; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

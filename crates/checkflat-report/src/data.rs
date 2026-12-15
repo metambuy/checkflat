@@ -12,6 +12,7 @@ use checkflat_core::models::{Observation, Photo, Plan, Project};
 use checkflat_core::paths::plan_tiles_dir;
 use checkflat_core::refs;
 use checkflat_core::repo::tiles::{self, TileManifest};
+use checkflat_core::repo::sequences::{self, FreezeSource};
 use checkflat_core::repo::{fractions, observations, photos, plans, projects};
 use checkflat_core::reports::fraction_names;
 use checkflat_core::CoreError;
@@ -74,7 +75,25 @@ fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> R
 
 /// `zone`: IANA time-zone name of the device; `utc_offset_min`: its current offset (fallback);
 /// `selection`: the fractions to include, `None` for all (D-030).
+///
+/// Also **freezes the numbering sequences of the observations it returns** (D-031), through
+/// [`sequences::freeze`], in one transaction with the reads: the refs the PDF will print can then
+/// never change, not even by a delete during the render. A run that fails or is killed after
+/// this point still froze them (the safe side: gaps stay; Martín's decision 1, 2026-12-14). A
+/// report with no observations freezes nothing, and an error here (a refused selection) rolls
+/// everything back. `conn` must not be inside a transaction already.
 pub fn collect(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang, zone: &str, utc_offset_min: i32, selection: Option<&[String]>) -> Result<ReportSource> {
+    let tx = conn.unchecked_transaction().map_err(CoreError::from)?;
+    let mut source = read_source(&tx, data_dir, project_id, lang, zone, utc_offset_min, selection)?;
+    sequences::freeze(&tx, project_id, source.observations.iter().map(|(o, _)| o.seq_key.as_str()), FreezeSource::Report)?;
+    tx.commit().map_err(CoreError::from)?;
+    for (o, _) in &mut source.observations {
+        o.provisional = false;
+    }
+    Ok(source)
+}
+
+fn read_source(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang, zone: &str, utc_offset_min: i32, selection: Option<&[String]>) -> Result<ReportSource> {
     let project = projects::get(conn, project_id)?;
     let selection = selection.map(|codes| resolve_selection(conn, project_id, codes)).transpose()?;
     let plans = plans::list_for_project(conn, project_id)?

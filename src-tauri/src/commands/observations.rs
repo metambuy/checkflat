@@ -102,7 +102,15 @@ pub async fn move_pin(app: AppHandle, id: String, x: f64, y: f64) -> AppResult<O
     run_db(app, move |c, _| observations::move_pin(c, &id, x, y)).await
 }
 
+/// Deletes a pin; while its sequence is not frozen, the rest of the sequence is renumbered with
+/// no gaps (D-031). The page re-reads its pins afterwards: their labels may have changed.
 #[tauri::command]
 pub async fn delete_pin(app: AppHandle, id: String) -> AppResult<()> {
     run_db(app, move |c, dir| observations::delete_pin(c, dir, &id)).await
+}
+
+/// What deleting this pin would do to the numbers, for the confirmation (D-031).
+#[tauri::command]
+pub async fn pin_delete_effect(app: AppHandle, id: String) -> AppResult<observations::DeleteEffect> {
+    run_db(app, move |c, _| observations::delete_effect(c, &id)).await
 }

@@ -41,9 +41,9 @@ Offline-first app for real-estate site visits: load PDF plans, drop numbered pin
 - **Blank fraction also when numbers run per fraction:** such observations have their own sequence (`LAM-01`), pin `01`.
 - **Layout:** on the client's Xiaomi the project name wrapped under the Rename button and "Importar planta" overlapped the Observações card; long names must wrap and each section's buttons stay inside its own card.
 
-### Client answers on numbering (2026-12-13, relayed by Martín; for Sprint 7b, D-030) — these close the two items that were waiting for the client
-- **Renumbering after a delete: automatic and gapless until the first report, fixed afterwards.** Proposed rule for 7b (not implemented in 7a): per sequence (the project, or each fraction when numbers run per fraction, the blank fraction included), the numbers **freeze the first time a generated report includes that sequence**; before that, deleting an observation renumbers the rest of its sequence with no gaps, keeping their order. Deleting a report from the history does **not** unfreeze. The freeze is stored durably in the database (likely a migration, so the 7b plan stops for Martín first and the sprint gets a super review). After the freeze, D-017 holds: a deleted number is never reused.
-- **Changing the numbering scope after the first number: no.** The D-020 lock stays; 7b improves the message in Definições to explain why the scope cannot be changed any more.
+### Client answers on numbering (2026-12-13, relayed by Martín; applied in Sprint 7b, D-031) — these close the two items that were waiting for the client
+- **Renumbering after a delete: automatic and gapless until the first report, fixed afterwards.** Proposed rule for 7b (not implemented in 7a): per sequence (the project, or each fraction when numbers run per fraction, the blank fraction included), the numbers **freeze the first time a generated report includes that sequence**; before that, deleting an observation renumbers the rest of its sequence with no gaps, keeping their order. Deleting a report from the history does **not** unfreeze. The freeze is stored durably in the database (likely a migration, so the 7b plan stops for Martín first and the sprint gets a super review). After the freeze, D-017 holds: a deleted number is never reused. **Applied in 7b (D-031):** migration 3 (`sequence_freeze`); a report freezes the sequences it prints when it reads them; **every sequence that already had numbers is frozen by the migration**, so renumbering applies only to sequences numbered after the update; "provisório" beside numbers that can still change; the delete question says what moves.
+- **Changing the numbering scope after the first number: no.** The D-020 lock stays; 7b improves the message in Definições to explain why the scope cannot be changed any more. *(7b, D-031: a project whose numbers were all deleted before any report counts as having none, so its scope can change again.)*
 
 ## 1. Concept
 - **Project** (a building/site) → contains **Plans** (one PDF each) and **Visits** (dated sessions).
@@ -97,7 +97,7 @@ Offline-first app for real-estate site visits: load PDF plans, drop numbered pin
 | i18n | Shared EN/PT string files for UI + report | One source of truth |
 | CI | GitHub Actions: Android APK + Windows installer | Dev machine is macOS |
 
-### Data model (v2, migration 2 — D-020)
+### Data model (v3, migration 3: D-020, D-031)
 ```
 project(id, name, address, code, ref_template, seq_scope 'project'|'fraction', next_seq, created_at, updated_at)
 fraction(id, project_id, code NOCASE, next_seq, created_at)            UNIQUE(project_id, code)
@@ -107,8 +107,10 @@ observation(id, project_id, plan_id, fraction, seq, seq_key, x_norm, y_norm, des
             created_visit_id, resolved_visit_id NULL, resolved_at NULL, created_at, updated_at)
                                                                         UNIQUE(project_id, seq_key, seq)
 photo(id, observation_id, visit_id, file_path, taken_at, annotation_json, created_at)
+sequence_freeze(project_id, seq_key NOCASE, frozen_at, source 'report'|'migration')
+                                                                        PRIMARY KEY(project_id, seq_key)
 ```
-Note: observations belong to the project (not one visit) so they can carry over; photos link to the visit they were taken in. The displayed ref is computed from `project.ref_template` + `code` + `fraction` + `seq`, never stored; `seq_key` is the fraction code when numbers run per fraction and `''` when per project (D-020). v1 (`logo_path`, `next_ref_no`, `ref_no`, `UNIQUE(project_id, ref_no)`) was migrated in Sprint 3a; `assign_ref` is still the only place a number is taken.
+Note: observations belong to the project (not one visit) so they can carry over; photos link to the visit they were taken in. The displayed ref is computed from `project.ref_template` + `code` + `fraction` + `seq`, never stored; `seq_key` is the fraction code when numbers run per fraction and `''` when per project (D-020). v1 (`logo_path`, `next_ref_no`, `ref_no`, `UNIQUE(project_id, ref_no)`) was migrated in Sprint 3a; `assign_ref` is still the only place a number is taken. v3 (Sprint 7b, D-031): a sequence `(project_id, seq_key)` with no `sequence_freeze` row is provisional, and `delete_pin` renumbers it gaplessly; the report's `collect` freezes the sequences it prints; migration 3 froze every sequence that already had numbers.
 
 ## 4. Milestones & sprints (1 sprint ≈ 1 week part-time)
 
@@ -177,9 +179,10 @@ Note: observations belong to the project (not one visit) so they can carry over;
 
 ### M4 — Follow-ups & transfer (MVP complete)
 - **Sprint 7a** ✅ (PR `sprint-7a`, 2026-12-02; plan `docs/sprint-7-plan.md`, decision D-030): the client's feedback from the v0.1 preview — Fractions section on the project screen; report per fraction selection with the cover and the file name naming it; **report history per project** (replacing the one latest report; Open/Share or Open/Save a copy, Delete); PDF **ordered by reference**; a **blank fraction with its own sequence** when numbers run per fraction; `write_via_part` as the one atomic writer; `reportRunning` from the backend after a page reload (the card and `watchRunning`; **Back-at-root after an activity recreation still closes the app** — Tauri's back listener is lost then; native fix described in D-030, not built); the project screen's layout on narrow screens and large fonts. No database migration. Emulator E1–E11 in D-030; P30 and Windows results pending. *Not in 7a:* renumbering after a delete, changing the numbering scope after the first number — the client answered on 2026-12-13 (§0): renumber until the first report (7b), the scope lock stays.
-- **Sprint 7b**: visits; follow-up visit carries over open items; mark resolved; resolved shown in report. Numbering (§0, 2026-12-13): gapless renumbering on delete until a report first includes the sequence, then frozen (stored in the database, likely a migration → stop for Martín, super review); a clearer Definições message for the scope lock.
+- **Sprint 7b** ✅ (PR `sprint-7b`, #12, 2026-12-15; plan `docs/sprint-7-plan.md` Part 7b, decision D-031): numbering rule B (§0, 2026-12-13): **migration 3** (`sequence_freeze`); gapless renumbering on delete until a report first includes the sequence, frozen from then on (written in `collect`'s transaction; deleting a report never unfreezes); **every sequence with numbers before the update is frozen by the migration**; "provisório" marker; the delete question says what moves; a clearer Definições message for the scope lock. Emulator E1–E7, the reviews and the P30 checklist (all seven items passed, 2026-12-15) in D-031; Windows pending the preview.
+- **Sprint 7c**: visits; follow-up visit carries over open items; mark resolved; resolved shown in report (closed observations go through the same `collect`, so they freeze too, D-031).
   - Client 2026-10-01: separate report section with all closed observations since the project start, without photos; the cover summary lists the observations closed in this visit.
-- **Sprint 8**: project export/import archive (phone → laptop); report header + summary table. **Must-fix (D-030, review of PR #11):** imported fraction codes must be selectable for a report (added to the fraction list on import, or accepted by the selection).
+- **Sprint 8**: project export/import archive (phone → laptop); report header + summary table. **Must-fix (D-030, review of PR #11):** imported fraction codes must be selectable for a report (added to the fraction list on import, or accepted by the selection). **Must-fix (D-031, review of PR #12, finding 8):** an imported code with no fraction row must not give out a frozen sequence's deleted number again, and must count for the scope lock (a fraction row with its counter at max(seq) + 1 on import, or such sequences counted in `Counter::read` and `scope_locked`).
 - *Exit*: two consecutive real visits on one project, report produced on the laptop. **→ v0.2 = MVP**
 
 ### M5 — Later (after v0.2 feedback)
