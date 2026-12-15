@@ -104,6 +104,8 @@ export interface DeleteEffect {
   nextRef: string | null;
   /** That observation's ref after the delete (its own fraction, the new number); equal to `nextRef` when frozen. */
   nextNewRef: string | null;
+  /** When it is the last of a provisional sequence: the number the next new observation in that sequence gets (not a ref: that depends on its fraction). */
+  reissuedSeq: number | null;
 }
 /**
  * A row of the observation list: the observation, its plan's title and its first photo. `photoId` is

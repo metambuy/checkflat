@@ -60,7 +60,7 @@
   "pin.delete_confirm": "Eliminar o marcador {ref}? O número não será reutilizado.",
   "pin.delete_shift": "Eliminar o marcador {ref}? Os números ainda são provisórios: as {count} observações seguintes recuam um número ({next} passa a {nextNew}…).",
   "pin.delete_shift_one": "Eliminar o marcador {ref}? Os números ainda são provisórios: {next} passa a {nextNew}.",
-  "pin.delete_last": "Eliminar o marcador {ref}? Os números ainda são provisórios: a próxima observação volta a ter o número {ref}.",
+  "pin.delete_last": "Eliminar o marcador {ref}? Os números ainda são provisórios: o número {number} passa para a próxima observação nova da mesma sequência.",
   "ref.provisional": "provisório",
   "ref.provisional_hint": "Número provisório: muda se eliminar uma observação anterior da mesma sequência, até ao primeiro relatório que a inclua.",
   "pin.count": "{count} marcadores",

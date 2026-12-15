@@ -212,11 +212,12 @@ fn delete_effect_tells_what_a_delete_would_do() {
     assert_eq!((e.display_ref.as_str(), e.provisional, e.after, e.next_ref.as_deref()), ("LAM-A-01", true, 2, Some("LAM-A-02")));
     assert_eq!(e.next_new_ref.as_deref(), Some("LAM-A-01"));
     let e = observations::delete_effect(&conn, &a[2].id).unwrap();
-    assert_eq!((e.provisional, e.after, e.next_ref, e.next_new_ref), (true, 0, None, None));
+    assert_eq!((e.provisional, e.after, e.next_ref, e.next_new_ref, e.reissued_seq), (true, 0, None, None, Some(3)));
     freeze(&conn, &pid, &["A"]);
     let e = observations::delete_effect(&conn, &a[1].id).unwrap();
     assert_eq!((e.provisional, e.after, e.next_ref.as_deref()), (false, 1, Some("LAM-A-03")));
     assert_eq!(e.next_new_ref.as_deref(), Some("LAM-A-03"), "frozen: nothing moves");
+    assert_eq!(e.reissued_seq, None);
     // The effect names nothing it does not do: the delete matches it.
     delete(&conn, &a[1]);
     assert_eq!(ref_of(&conn, &a[2]), "LAM-A-03");
@@ -244,6 +245,32 @@ fn delete_effect_names_the_next_ref_with_its_own_fraction() {
     assert_eq!((e.next_ref.as_deref(), e.next_new_ref.as_deref()), (Some("LAM-B-04"), Some("LAM-B-03")));
     delete(&conn, &o[3]);
     assert_eq!(ref_of(&conn, &o[4]), "LAM-B-03");
+}
+
+/// Review of PR 12, finding 2: deleting the last provisional number gives that number back to the
+/// sequence, not the ref (the next observation's fraction decides it). A frozen last number is
+/// not given back; an older gap lowers the number.
+#[test]
+fn delete_effect_of_the_last_number_names_the_number_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, one, _) = setup(dir.path(), Scope::Project);
+    let o: Vec<Observation> = vec![create(&conn, &one, ""), create(&conn, &one, ""), create(&conn, &one, "A")];
+    let e = observations::delete_effect(&conn, &o[2].id).unwrap();
+    assert_eq!((e.display_ref.as_str(), e.after, e.reissued_seq), ("LAM-A-03", 0, Some(3)));
+    delete(&conn, &o[2]);
+    assert_eq!(create(&conn, &one, "").display_ref, "LAM-03", "number 3 back, with the new observation's fraction");
+
+    // An older gap (02 edited to 05): the renumber closes it, so the number given back is 3.
+    conn.execute("UPDATE observation SET seq = 5 WHERE id = ?1", [&o[1].id]).unwrap();
+    let last = observations::list_for_plan(&conn, &one.id).unwrap().into_iter().max_by_key(|x| x.seq).unwrap();
+    assert_eq!(last.id, o[1].id);
+    assert_eq!(observations::delete_effect(&conn, &last.id).unwrap().reissued_seq, Some(3));
+    delete(&conn, &last);
+    assert_eq!(create(&conn, &one, "").display_ref, "LAM-03");
+
+    freeze(&conn, &pid, &[""]);
+    let last = observations::list_for_plan(&conn, &one.id).unwrap().into_iter().max_by_key(|x| x.seq).unwrap();
+    assert_eq!(observations::delete_effect(&conn, &last.id).unwrap().reissued_seq, None, "frozen: never given back");
 }
 
 /// A delete is one transaction: if the renumber fails, the row is back and nothing moved.

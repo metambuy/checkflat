@@ -300,6 +300,10 @@ pub struct DeleteEffect {
     /// the deleted ref (LAM-03 deleted: LAM-A-04 becomes LAM-A-03). Equal to `next_ref` in a
     /// frozen sequence, where nothing moves.
     pub next_new_ref: Option<String>,
+    /// When it is the last of a provisional sequence: the number the next new observation in that
+    /// sequence gets (its own number, or lower if [`renumber`] closes an older gap). Only the
+    /// number: the ref depends on that observation's fraction.
+    pub reissued_seq: Option<i64>,
 }
 
 pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
@@ -308,26 +312,31 @@ pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
     let after: Vec<Observation> =
         stmt.query_map(params![obs.project_id, obs.seq_key, obs.seq], row_to_observation)?.collect::<rusqlite::Result<_>>()?;
     let next = after.first();
-    let next_new_ref = match next {
-        Some(n) if obs.provisional => {
-            // `renumber` ranks the rest of the sequence, so the next one takes the deleted one's
-            // rank: how many rows are at or before it now.
-            let rank: i64 = conn.query_row(
-                "SELECT count(*) FROM observation WHERE project_id = ?1 AND seq_key = ?2 AND seq <= ?3",
-                params![obs.project_id, obs.seq_key, obs.seq],
-                |r| r.get(0),
-            )?;
+    // `renumber` ranks the sequence, so after the delete its place (the next one, or the next
+    // number issued) takes the deleted one's rank: how many rows are at or before it now.
+    let rank = if obs.provisional {
+        Some(conn.query_row(
+            "SELECT count(*) FROM observation WHERE project_id = ?1 AND seq_key = ?2 AND seq <= ?3",
+            params![obs.project_id, obs.seq_key, obs.seq],
+            |r| r.get::<_, i64>(0),
+        )?)
+    } else {
+        None
+    };
+    let next_new_ref = match (next, rank) {
+        (Some(n), Some(rank)) => {
             let project = projects::get(conn, &obs.project_id)?;
             Some(stored_template(&project.code, &project.ref_template).render(&project.code, &n.fraction, rank))
         }
-        Some(n) => Some(n.display_ref.clone()),
-        None => None,
+        (Some(n), None) => Some(n.display_ref.clone()),
+        (None, _) => None,
     };
     Ok(DeleteEffect {
         provisional: obs.provisional,
         after: after.len() as i64,
         next_ref: next.map(|o| o.display_ref.clone()),
         next_new_ref,
+        reissued_seq: if next.is_none() { rank } else { None },
         display_ref: obs.display_ref,
     })
 }

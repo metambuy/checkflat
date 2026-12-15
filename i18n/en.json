@@ -60,7 +60,7 @@
   "pin.delete_confirm": "Delete pin {ref}? Its number will not be reused.",
   "pin.delete_shift": "Delete pin {ref}? Numbers are still provisional: the next {count} observations move down one number ({next} becomes {nextNew}…).",
   "pin.delete_shift_one": "Delete pin {ref}? Numbers are still provisional: {next} becomes {nextNew}.",
-  "pin.delete_last": "Delete pin {ref}? Numbers are still provisional: the next new observation gets {ref} again.",
+  "pin.delete_last": "Delete pin {ref}? Numbers are still provisional: number {number} goes to the next new observation in the same sequence.",
   "ref.provisional": "provisional",
   "ref.provisional_hint": "Provisional number: it changes if an earlier observation in the same sequence is deleted, until the first report that includes it.",
   "pin.count": "{count} pins",
