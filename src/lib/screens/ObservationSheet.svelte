@@ -22,6 +22,7 @@
   import AnnotationEditor from "../annotate/AnnotationEditor.svelte";
   import ShapesOverlay from "../annotate/ShapesOverlay.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
+  import KeepRefs from "../components/KeepRefs.svelte";
 
   let {
     projectId,
@@ -180,7 +181,7 @@
     <h2>{editing ? t("sheet.title_edit") : t("sheet.title")}</h2>
     <ErrorBanner error={error ?? photoError} ondismiss={() => { ondismiss(); photoError = null; }} />
     {#if observation}
-      <p class="preview">{t("sheet.will_be", { ref: observation.ref })}{#if observation.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</p>
+      <p class="preview"><KeepRefs text={t("sheet.will_be", { ref: observation.ref })} refs={[observation.ref]} />{#if observation.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</p>
     {:else}
       <label>
         {t("sheet.fraction")}
@@ -201,7 +202,7 @@
         {#if previewError}
           {errorText(previewError, t)}
         {:else if preview !== null}
-          {t("sheet.will_be", { ref: preview })}
+          <KeepRefs text={t("sheet.will_be", { ref: preview })} refs={[preview]} />
         {/if}
       </p>
     {/if}

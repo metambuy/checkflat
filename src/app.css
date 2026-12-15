@@ -16,6 +16,8 @@ button:active { background: #e6e6e6; }
 pre { font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0.5rem 0; }
 .muted { color: #666; font-size: 13px; }
 /* A number that can still change (D-031): small and quiet beside the ref. */
+/* A ref never breaks at its hyphen (nobreak.ts). */
+.nb { white-space: nowrap; }
 .prov { margin-left: 0.4em; color: #777; font-size: 12px; font-style: italic; font-weight: 400; white-space: nowrap; }
 
 /* Layout + shared components (Sprint 1) */

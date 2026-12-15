@@ -20,6 +20,7 @@
   import { ensureTiles, isComplete, viewable, type Progress } from "../viewer/tiles";
   import { backStep } from "../viewer/back";
   import { deleteMessage } from "../viewer/deleteMessage";
+  import KeepRefs from "../components/KeepRefs.svelte";
   import { askDelete, deletePinThenRefresh } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
   import { listRoute } from "../list/rows";
@@ -384,7 +385,9 @@
               <span class="grow">{t("viewer.tap_hint")}</span>
               <button onclick={() => setDraft(cancel(ds))}>{t("common.cancel")}</button>
             {:else if selected}
-              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}>{t("pin.label", { ref: selected.ref })}{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</span>
+              <!-- The ref alone ("Pin" is in the title): a ref never breaks at its hyphen, and "Pin LAM-A-04"
+                   plus the provisional tag would need three lines at 360 px, past the two this bar allows. -->
+              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}><span class="nb">{selected.ref}</span>{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</span>
               <button class="icon" onclick={() => (sheet = "edit")} aria-label={t("pin.edit")} title={t("pin.edit")}><Icon name="edit" /></button>
               <button class="icon" onclick={startMove} aria-label={t("pin.move")} title={t("pin.move")}><Icon name="move" /></button>
               <button class="icon danger" onclick={() => selected && confirmDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
@@ -406,7 +409,7 @@
         {:else}
           <ul class="list">
             {#each pins as pin (pin.id)}
-              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}>{t("pin.label", { ref: pin.ref })}{#if pin.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</button></li>
+              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}><KeepRefs text={t("pin.label", { ref: pin.ref })} refs={[pin.ref]} />{#if pin.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</button></li>
             {/each}
           </ul>
         {/if}
@@ -431,6 +434,7 @@
   <ConfirmDialog
     open={toDelete !== null && deleteEffect !== null}
     message={deleteEffect ? deleteText(deleteEffect) : ""}
+    keep={deleteEffect ? [deleteEffect.ref, deleteEffect.nextRef, deleteEffect.nextNewRef] : []}
     confirmLabel={t("common.delete")}
     danger
     onconfirm={deletePin}
