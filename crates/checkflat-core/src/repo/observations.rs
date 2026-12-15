@@ -44,17 +44,22 @@ const SELECT: &str = "SELECT o.*, p.code AS p_code, p.ref_template AS p_template
     NOT EXISTS (SELECT 1 FROM sequence_freeze f WHERE f.project_id = o.project_id AND f.seq_key = o.seq_key) AS provisional
     FROM observation o JOIN project p ON p.id = o.project_id";
 
+/// A project's stored template. Templates are validated on save; a bad one must still never break
+/// a read.
+fn stored_template(code: &str, template: &str) -> Template {
+    Template::parse(template).unwrap_or_else(|e| {
+        log::warn!("project {code}: stored ref template rejected ({e}); using the default");
+        Template::parse(refs::DEFAULT_TEMPLATE).expect("default template parses")
+    })
+}
+
 fn row_to_observation(r: &Row<'_>) -> rusqlite::Result<Observation> {
     let code: String = r.get("p_code")?;
     let template: String = r.get("p_template")?;
     let scope: String = r.get("p_scope")?;
     let fraction: String = r.get("fraction")?;
     let seq: i64 = r.get("seq")?;
-    // Stored templates are validated on save; a bad one must still never break a read.
-    let template = Template::parse(&template).unwrap_or_else(|e| {
-        log::warn!("project {}: stored ref template rejected ({e}); using the default", code);
-        Template::parse(refs::DEFAULT_TEMPLATE).expect("default template parses")
-    });
+    let template = stored_template(&code, &template);
     let scope = Scope::parse(&scope).unwrap_or(Scope::Project);
     Ok(Observation {
         id: r.get("id")?,
@@ -290,6 +295,11 @@ pub struct DeleteEffect {
     pub after: i64,
     /// The first of them, by its ref as it is now (`None` when it is the last).
     pub next_ref: Option<String>,
+    /// That observation's ref after the delete: its own fraction with the number [`renumber`]
+    /// gives it. Under per-project numbering one sequence holds several fractions, so it is not
+    /// the deleted ref (LAM-03 deleted: LAM-A-04 becomes LAM-A-03). Equal to `next_ref` in a
+    /// frozen sequence, where nothing moves.
+    pub next_new_ref: Option<String>,
 }
 
 pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
@@ -297,10 +307,27 @@ pub fn delete_effect(conn: &Connection, id: &str) -> Result<DeleteEffect> {
     let mut stmt = conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.seq_key = ?2 AND o.seq > ?3 ORDER BY o.seq"))?;
     let after: Vec<Observation> =
         stmt.query_map(params![obs.project_id, obs.seq_key, obs.seq], row_to_observation)?.collect::<rusqlite::Result<_>>()?;
+    let next = after.first();
+    let next_new_ref = match next {
+        Some(n) if obs.provisional => {
+            // `renumber` ranks the rest of the sequence, so the next one takes the deleted one's
+            // rank: how many rows are at or before it now.
+            let rank: i64 = conn.query_row(
+                "SELECT count(*) FROM observation WHERE project_id = ?1 AND seq_key = ?2 AND seq <= ?3",
+                params![obs.project_id, obs.seq_key, obs.seq],
+                |r| r.get(0),
+            )?;
+            let project = projects::get(conn, &obs.project_id)?;
+            Some(stored_template(&project.code, &project.ref_template).render(&project.code, &n.fraction, rank))
+        }
+        Some(n) => Some(n.display_ref.clone()),
+        None => None,
+    };
     Ok(DeleteEffect {
         provisional: obs.provisional,
         after: after.len() as i64,
-        next_ref: after.into_iter().next().map(|o| o.display_ref),
+        next_ref: next.map(|o| o.display_ref.clone()),
+        next_new_ref,
         display_ref: obs.display_ref,
     })
 }

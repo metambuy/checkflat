@@ -210,16 +210,40 @@ fn delete_effect_tells_what_a_delete_would_do() {
     create(&conn, &one, "B");
     let e = observations::delete_effect(&conn, &a[0].id).unwrap();
     assert_eq!((e.display_ref.as_str(), e.provisional, e.after, e.next_ref.as_deref()), ("LAM-A-01", true, 2, Some("LAM-A-02")));
+    assert_eq!(e.next_new_ref.as_deref(), Some("LAM-A-01"));
     let e = observations::delete_effect(&conn, &a[2].id).unwrap();
-    assert_eq!((e.provisional, e.after, e.next_ref), (true, 0, None));
+    assert_eq!((e.provisional, e.after, e.next_ref, e.next_new_ref), (true, 0, None, None));
     freeze(&conn, &pid, &["A"]);
     let e = observations::delete_effect(&conn, &a[1].id).unwrap();
     assert_eq!((e.provisional, e.after, e.next_ref.as_deref()), (false, 1, Some("LAM-A-03")));
+    assert_eq!(e.next_new_ref.as_deref(), Some("LAM-A-03"), "frozen: nothing moves");
     // The effect names nothing it does not do: the delete matches it.
     delete(&conn, &a[1]);
     assert_eq!(ref_of(&conn, &a[2]), "LAM-A-03");
     assert!(matches!(observations::delete_effect(&conn, &a[1].id), Err(CoreError::NotFound)));
     assert!(matches!(observations::delete_pin(&conn, dir.path(), &a[1].id), Err(CoreError::NotFound)));
+}
+
+/// Review of PR 12, finding 1: under per-project numbering one sequence holds several fractions,
+/// so the next observation keeps its own fraction and only takes the number. The effect names its
+/// new ref as the delete then renders it.
+#[test]
+fn delete_effect_names_the_next_ref_with_its_own_fraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, _, one, two) = setup(dir.path(), Scope::Project);
+    let o: Vec<Observation> = vec![create(&conn, &one, ""), create(&conn, &two, ""), create(&conn, &one, ""), create(&conn, &two, "A"), create(&conn, &one, "B")];
+    assert_eq!(o.iter().map(|x| x.display_ref.as_str()).collect::<Vec<_>>(), ["LAM-01", "LAM-02", "LAM-03", "LAM-A-04", "LAM-B-05"]);
+
+    let e = observations::delete_effect(&conn, &o[2].id).unwrap();
+    assert_eq!((e.display_ref.as_str(), e.next_ref.as_deref(), e.next_new_ref.as_deref()), ("LAM-03", Some("LAM-A-04"), Some("LAM-A-03")));
+    delete(&conn, &o[2]);
+    assert_eq!(ref_of(&conn, &o[3]), "LAM-A-03", "the delete does what the effect said");
+
+    // From a fraction to another: LAM-A-03 deleted, LAM-B-04 becomes LAM-B-03.
+    let e = observations::delete_effect(&conn, &o[3].id).unwrap();
+    assert_eq!((e.next_ref.as_deref(), e.next_new_ref.as_deref()), (Some("LAM-B-04"), Some("LAM-B-03")));
+    delete(&conn, &o[3]);
+    assert_eq!(ref_of(&conn, &o[4]), "LAM-B-03");
 }
 
 /// A delete is one transaction: if the renumber fails, the row is back and nothing moved.

@@ -102,6 +102,8 @@ export interface DeleteEffect {
   after: number;
   /** The first of them, by its ref as it is now; null when it is the last. */
   nextRef: string | null;
+  /** That observation's ref after the delete (its own fraction, the new number); equal to `nextRef` when frozen. */
+  nextNewRef: string | null;
 }
 /**
  * A row of the observation list: the observation, its plan's title and its first photo. `photoId` is
