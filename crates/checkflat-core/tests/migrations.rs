@@ -380,6 +380,103 @@ fn v2_to_v3_writes_a_v2_backup_first() {
     assert!(!dir.path().join("checkflat.db.bak-v3").exists());
 }
 
+fn user_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+/// The v2 rows of [`write_v2_db`], by table, then every observation's sequence and number.
+fn v2_rows(conn: &Connection) -> (Vec<i64>, Vec<(String, String, i64)>) {
+    let counts = ["project", "fraction", "plan", "observation", "photo", "setting"].iter().map(|t| common::count(conn, t)).collect();
+    let rows = conn
+        .prepare("SELECT id, seq_key, seq FROM observation ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    (counts, rows)
+}
+
+/// Review of PR 12, item 6: a v2→v3 migration that fails leaves the file at v2 with every row,
+/// whether it fails at its first statement (on open, the production path) or after the
+/// backfill has run (the whole migration is one transaction).
+#[test]
+fn failed_v2_to_v3_leaves_the_db_at_v2_with_all_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v2_db(&path);
+    let before = v2_rows(&Connection::open(&path).unwrap());
+    assert_eq!(before.0, [4, 4, 2, 9, 1, 1]);
+
+    // On open: an object already named `sequence_freeze` makes migration 3's CREATE fail.
+    Connection::open(&path).unwrap().execute_batch("CREATE VIEW sequence_freeze AS SELECT 1;").unwrap();
+    let Err(err) = db::open(&path) else { panic!("migration 3 must fail") };
+    assert!(matches!(err, CoreError::Migration(_)), "{err}");
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(user_version(&conn), 2);
+    assert_eq!(v2_rows(&conn), before);
+    assert!(dir.path().join("checkflat.db.bak-v2").exists(), "the backup came first");
+    conn.execute_batch("DROP VIEW sequence_freeze;").unwrap();
+    drop(conn);
+
+    // After the backfill: migration 3 as shipped, then a statement that fails. Nothing of it
+    // stays: no table, no freeze, still v2, foreign keys back on.
+    let failing: &'static str = Box::leak(format!("{}\nINSERT INTO no_such_table VALUES (1);", migrations::SQL_V3).into_boxed_str());
+    let list = Migrations::new(vec![M::up(migrations::SQL_V1), M::up(migrations::SQL_V2).foreign_key_check(), M::up(failing)]);
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    assert!(migrations::apply_with(&mut conn, Some(&path), &list).is_err());
+    assert_eq!(user_version(&conn), 2);
+    assert!(table_names(&conn).iter().all(|t| t != "sequence_freeze"), "the CREATE and the backfill rolled back");
+    assert_eq!(v2_rows(&conn), before);
+    assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    drop(conn);
+
+    // The file is still a good v2: the real migration then works.
+    let conn = db::open(&path).unwrap().conn;
+    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(sequences::frozen_keys(&conn, "pf").unwrap(), ["", "A", "B", "C", "D"]);
+}
+
+/// Review of PR 12, item 6: migration 3 has no `foreign_key_check()`, so a v2 file with old
+/// dangling rows (only possible with foreign keys off, e.g. an import or an older bug) still
+/// opens; startup (open, then the orphan sweep) goes through and the rows are kept as they were.
+#[test]
+fn a_dangling_v2_row_does_not_stop_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v2_db(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO observation(id, project_id, plan_id, fraction, seq, seq_key, x_norm, y_norm, created_at, updated_at)
+               VALUES ('e1', 'pf', 'gone', 'E', 1, 'E', 0.5, 0.5, 't', 't');
+             INSERT INTO photo(id, observation_id, file_path, taken_at, created_at) VALUES ('px', 'nobody', 'projects/pf/photos/px.jpg', 't', 't');",
+        )
+        .unwrap();
+
+    let opened = db::open(&path).unwrap();
+    assert!(!opened.freshly_created);
+    let conn = opened.conn;
+    checkflat_core::paths::sweep_orphans(&conn, dir.path(), opened.freshly_created).unwrap();
+    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    let dangling: usize = conn.prepare("PRAGMA foreign_key_check").unwrap().query_map([], |_| Ok(())).unwrap().count();
+    assert_eq!(dangling, 2, "kept as they were, not repaired or deleted");
+    // Its sequence issued a number, so it is frozen like the others.
+    assert_eq!(sequences::frozen_keys(&conn, "pf").unwrap(), ["", "A", "B", "C", "D", "E"]);
+    // The app reads and writes as usual.
+    let mut got = refs_of(&conn);
+    got.sort();
+    let mut want: Vec<(String, String)> = V2_REFS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(observations::list_open_for_project(&conn, "pf").unwrap().len(), 7);
+    let new = observations::create_observation(&conn, dir.path(), "lf", 0.5, 0.5, "B", "", &[common::staged_photo(dir.path())]).unwrap();
+    assert_eq!(new.display_ref, "LAM-B-02");
+}
+
 /// The key the freeze is stored under compares exactly as the observation UNIQUE that defines a
 /// sequence: both `seq_key` columns are NOCASE (Martín's addition, 2026-12-14).
 #[test]
