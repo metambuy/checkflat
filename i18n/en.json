@@ -117,6 +117,7 @@
   "settings.scope": "Numbers run",
   "settings.scope_project": "per project (continuous)",
   "settings.scope_fraction": "per fraction",
+  "settings.scope_locked_provisional": "This can't be changed while numbers are issued. No report includes them yet, so deleting all observations frees the scope again.",
   "settings.scope_locked": "This can't be changed: numbers have been issued. Changing the scope would renumber every observation, and the refs would no longer match those in reports already sent. To number differently, create a new project.",
   "settings.next_ref": "Next ref: {ref}",
   "settings.fractions": "Fractions",

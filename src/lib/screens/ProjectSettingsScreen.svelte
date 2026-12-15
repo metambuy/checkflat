@@ -8,6 +8,7 @@
   import { t } from "../i18n.svelte";
   import { go } from "../nav.svelte";
   import { livePreview } from "../livePreview";
+  import { scopeLockKey } from "../scopeLock";
   import ErrorBanner from "../components/ErrorBanner.svelte";
 
   let { id }: { id: string } = $props();
@@ -129,7 +130,7 @@
         <label class="radio"><input type="radio" name="scope" value="project" bind:group={scope} disabled={project.scopeLocked} /> {t("settings.scope_project")}</label>
         <label class="radio"><input type="radio" name="scope" value="fraction" bind:group={scope} disabled={project.scopeLocked} /> {t("settings.scope_fraction")}</label>
         {#if project.scopeLocked}
-          <p class="muted">{t("settings.scope_locked")}</p>
+          <p class="muted">{t(scopeLockKey(project))}</p>
         {/if}
       </fieldset>
       <p class="preview" class:bad={otherError !== null} aria-live="polite">

@@ -19,6 +19,7 @@ fn clean_name(name: &str) -> Result<String> {
 
 const SELECT_PROJECT: &str = "SELECT p.*,
     (p.next_seq > 1 OR EXISTS (SELECT 1 FROM fraction f WHERE f.project_id = p.id AND f.next_seq > 1)) AS scope_locked,
+    EXISTS (SELECT 1 FROM sequence_freeze z WHERE z.project_id = p.id) AS numbers_frozen,
     (SELECT count(*) FROM observation o WHERE o.project_id = p.id) AS observation_count
     FROM project p WHERE p.id = ?1";
 
@@ -33,6 +34,7 @@ fn row_to_project(r: &Row<'_>) -> rusqlite::Result<Project> {
         seq_scope: Scope::parse(&scope).unwrap_or(Scope::Project), // CHECK constraint keeps it valid
         next_seq: r.get("next_seq")?,
         scope_locked: r.get("scope_locked")?,
+        numbers_frozen: r.get("numbers_frozen")?,
         observation_count: r.get("observation_count")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,

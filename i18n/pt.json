@@ -117,6 +117,7 @@
   "settings.scope": "Os números contam",
   "settings.scope_project": "por projeto (contínuos)",
   "settings.scope_fraction": "por fração",
+  "settings.scope_locked_provisional": "Não pode ser alterado enquanto houver números atribuídos. Ainda nenhum relatório os inclui, por isso eliminar todas as observações volta a libertar o âmbito.",
   "settings.scope_locked": "Não pode ser alterado: já foram atribuídos números. Mudar o âmbito obrigaria a renumerar todas as observações, e as referências deixariam de coincidir com as de relatórios já enviados. Para numerar de outra forma, crie um projeto novo.",
   "settings.next_ref": "Próxima ref.: {ref}",
   "settings.fractions": "Frações",

@@ -22,6 +22,10 @@ pub struct Project {
     /// is permanent; before it, deleting every observation returns the counters to 1 and the
     /// scope can change again (D-031).
     pub scope_locked: bool,
+    /// Some sequence of the project is frozen (a report included it, or migration 3 froze numbers
+    /// that may be in reports sent before it): a lock is then for good. Without it, deleting
+    /// every observation releases the scope (the settings text says which, review of PR 12).
+    pub numbers_frozen: bool,
     pub observation_count: i64,
     pub created_at: String,
     pub updated_at: String,

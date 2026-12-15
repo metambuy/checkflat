@@ -35,6 +35,8 @@ export interface Project {
    * before it, deleting every observation returns the counters to 1 and unlocks it (D-031).
    */
   scopeLocked: boolean;
+  /** Some sequence is frozen (a report, or numbers from before Sprint 7b): a lock is then for good. */
+  numbersFrozen: boolean;
   observationCount: number;
   createdAt: string;
   updatedAt: string;

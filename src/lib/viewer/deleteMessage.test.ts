@@ -55,9 +55,9 @@ test("the last provisional number: the number goes back to the sequence, no ref 
 test("every new string exists in both languages; the scope lock explains itself without a count", () => {
   for (const lang of ["en", "pt"] as const) {
     const t = table(lang);
-    for (const k of ["pin.delete_shift", "pin.delete_shift_one", "pin.delete_last", "ref.provisional", "ref.provisional_hint", "settings.scope_locked", "error.scope_locked"]) {
+    for (const k of ["pin.delete_shift", "pin.delete_shift_one", "pin.delete_last", "ref.provisional", "ref.provisional_hint", "settings.scope_locked", "settings.scope_locked_provisional", "error.scope_locked"]) {
       assert.ok(t[k], `${lang}: ${k}`);
     }
-    assert.ok(!t["settings.scope_locked"].includes("{count}"), `${lang}: a locked scope can have 0 observations`);
+    for (const k of ["settings.scope_locked", "settings.scope_locked_provisional"]) assert.ok(!t[k].includes("{count}"), `${lang}: a locked scope can have 0 observations`);
   }
 });

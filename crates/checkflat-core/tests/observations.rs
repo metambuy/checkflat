@@ -336,13 +336,16 @@ fn scope_locks_once_a_number_was_issued() {
     // is numbered and nothing was reported, so the scope can change again (decision 3, D-031).
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &only.id).unwrap();
     let p = projects::get(&conn, &pid).unwrap();
-    assert!((p.scope_locked, p.observation_count, p.next_seq) == (false, 0, 1));
-    // After a report the lock is for good: a frozen counter never goes back.
+    assert!((p.scope_locked, p.numbers_frozen, p.observation_count, p.next_seq) == (false, false, 0, 1));
+    // After a report the lock is for good: a frozen counter never goes back. `numbers_frozen`
+    // tells the settings text which case it is (review of PR 12, finding 4).
     let again = create(&conn, &plan, "").unwrap();
+    assert!((projects::get(&conn, &pid).unwrap().scope_locked, projects::get(&conn, &pid).unwrap().numbers_frozen) == (true, false));
     freeze(&conn, &pid, &[""]);
+    assert!(projects::get(&conn, &pid).unwrap().numbers_frozen);
     observations::delete_pin(&conn, &common::data_dir_of(&conn), &again.id).unwrap();
     let p = projects::get(&conn, &pid).unwrap();
-    assert!((p.scope_locked, p.observation_count) == (true, 0));
+    assert!((p.scope_locked, p.numbers_frozen, p.observation_count) == (true, true, 0));
     assert!(matches!(
         projects::update_ref_settings(&conn, &pid, "OBR", TEMPLATE, Scope::Fraction),
         Err(CoreError::ScopeLocked)
