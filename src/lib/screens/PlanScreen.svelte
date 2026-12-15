@@ -20,6 +20,7 @@
   import { ensureTiles, isComplete, viewable, type Progress } from "../viewer/tiles";
   import { backStep } from "../viewer/back";
   import { deleteMessage } from "../viewer/deleteMessage";
+  import { deletePinThenRefresh } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
   import { listRoute } from "../list/rows";
   import Icon from "../components/Icon.svelte";
@@ -281,14 +282,17 @@
     const pin = toDelete;
     closeDelete();
     if (!pin) return;
-    try {
-      await api.deletePin(pin.id);
-      if (selectedId === pin.id) selectedId = null;
-      // While its sequence is provisional the later numbers moved down (D-031): re-read the labels.
-      pins = await api.listPins(planId);
-    } catch (e) {
-      error = asAppError(e);
-    }
+    // The pin leaves the list first; while its sequence is provisional the later numbers moved down
+    // (D-031), so the labels are re-read after. A failed re-read never brings the pin back.
+    await deletePinThenRefresh(pin.id, {
+      remove: () => api.deletePin(pin.id),
+      reread: () => api.listPins(planId),
+      setPins: (update) => (pins = update(pins)),
+      onDeleted: () => {
+        if (selectedId === pin.id) selectedId = null;
+      },
+      onError: (e) => (error = asAppError(e)),
+    });
   }
 
   function selectFromList(pin: Observation, jumped = false) {
