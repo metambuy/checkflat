@@ -3,7 +3,9 @@
 // fails, the error shows but the deleted pin is never drawn or listed again (review of PR 12,
 // finding 3). A failed delete changes nothing on screen. Before that, the confirmation opens only if
 // the pin the trash icon was tapped for is still the selected one when its effect arrives
-// (finding 5). Pure, unit-tested.
+// (finding 5), and nothing else was started on it meanwhile: the pin bar's Edit and Move stay
+// usable while the effect is read, and a dialog over an edit sheet or a move would delete the pin
+// under it (cloud review of PR 12). Pure, unit-tested.
 import { saveThenRefresh } from "../sheet/flow.ts";
 
 export interface DeletePinFlow<P extends { id: string }> {
@@ -40,13 +42,29 @@ export interface AskDeleteFlow<E> {
   effect: () => Promise<E>;
   /** The pin selected now. */
   selectedId: () => string | null;
+  /** Nothing was started on the screen meanwhile (`nothingStarted`). */
+  idle: () => boolean;
   /** Opens the confirmation. */
   open: (effect: E) => void;
   onError: (e: unknown) => void;
 }
 
-/** Returns whether the confirmation opened: not when the user selected another pin, or none, while
- * the effect was being read. */
+/** What the plan screen has going on, for `askDelete`'s `idle`. */
+export interface ScreenActivity {
+  /** An observation sheet (new or edit) is open. */
+  sheetOpen: boolean;
+  /** The id of a pin being moved, if any. */
+  moving: string | null;
+  /** A save (new observation, edit or move) is running. */
+  saving: boolean;
+}
+
+export function nothingStarted(s: ScreenActivity): boolean {
+  return !s.sheetOpen && s.moving === null && !s.saving;
+}
+
+/** Returns whether the confirmation opened: not when, while the effect was being read, the user
+ * selected another pin (or none), opened a sheet, started a move or a save is running. */
 export async function askDelete<E>(id: string, f: AskDeleteFlow<E>): Promise<boolean> {
   let effect: E;
   try {
@@ -55,7 +73,7 @@ export async function askDelete<E>(id: string, f: AskDeleteFlow<E>): Promise<boo
     f.onError(e);
     return false;
   }
-  if (f.selectedId() !== id) return false;
+  if (f.selectedId() !== id || !f.idle()) return false;
   f.open(effect);
   return true;
 }

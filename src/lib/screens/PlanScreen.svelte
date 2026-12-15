@@ -21,7 +21,7 @@
   import { backStep } from "../viewer/back";
   import { deleteMessage } from "../viewer/deleteMessage";
   import KeepRefs from "../components/KeepRefs.svelte";
-  import { askDelete, deletePinThenRefresh } from "../viewer/deletePin";
+  import { askDelete, deletePinThenRefresh, nothingStarted } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
   import { listRoute } from "../list/rows";
   import Icon from "../components/Icon.svelte";
@@ -260,11 +260,13 @@
     jumpedId = null;
   }
 
-  /** The trash icon: reads what the delete would do, then asks, if that pin is still selected. */
+  /** The trash icon: reads what the delete would do, then asks, if that pin is still selected and
+   * no sheet, move or save was started on it meanwhile. */
   function confirmDelete(pin: Observation) {
     void askDelete(pin.id, {
       effect: () => api.pinDeleteEffect(pin.id),
       selectedId: () => selectedId,
+      idle: () => nothingStarted({ sheetOpen: sheet !== null, moving: ds.moving, saving: ds.saving || editSaving }),
       open: (effect) => {
         deleteEffect = effect;
         toDelete = pin;

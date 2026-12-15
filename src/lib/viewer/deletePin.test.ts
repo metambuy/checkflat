@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { askDelete, deletePinThenRefresh } from "./deletePin.ts";
+import { askDelete, deletePinThenRefresh, nothingStarted } from "./deletePin.ts";
 
 type Pin = { id: string; ref: string };
 const before: Pin[] = [{ id: "a", ref: "LAM-01" }, { id: "b", ref: "LAM-02" }, { id: "c", ref: "LAM-03" }];
@@ -54,6 +54,7 @@ const ask = async (selectedAfter: string | null, effect: () => Promise<string> =
       return e;
     },
     selectedId: () => selected,
+    idle: () => true,
     open: (e) => void opened.push(e),
     onError: (e) => void errors.push((e as Error).message),
   });
@@ -71,4 +72,26 @@ test("the delete dialog stays closed when another pin, or none, was selected mea
 
 test("a failed effect read shows the error and opens nothing", async () => {
   assert.deepEqual(await ask("x", async () => { throw new Error("ipc"); }), { ok: false, opened: [], errors: ["ipc"] });
+});
+
+// Cloud review of PR 12: Edit and Move stay usable while the effect is read and keep the selection,
+// so the dialog must not open over an edit sheet, a move or a running save of the same pin.
+test("the delete dialog stays closed when a sheet, a move or a save started meanwhile", async () => {
+  const idle = { sheetOpen: false, moving: null as string | null, saving: false };
+  assert.equal(nothingStarted(idle), true);
+  for (const started of [{ ...idle, sheetOpen: true }, { ...idle, moving: "x" }, { ...idle, saving: true }]) {
+    let now = idle;
+    const opened: string[] = [];
+    const ok = await askDelete("x", {
+      effect: async () => {
+        now = started; // the user tapped Edit or Move while the effect was on its way
+        return "effect-of-x";
+      },
+      selectedId: () => "x",
+      idle: () => nothingStarted(now),
+      open: (e) => void opened.push(e),
+      onError: () => assert.fail("no error"),
+    });
+    assert.deepEqual({ ok, opened }, { ok: false, opened: [] }, JSON.stringify(started));
+  }
 });
