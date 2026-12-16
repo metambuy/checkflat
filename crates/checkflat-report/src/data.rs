@@ -8,13 +8,13 @@ use std::time::Instant;
 
 use checkflat_core::annotation;
 use checkflat_core::i18n::{t, Lang};
-use checkflat_core::models::{Observation, Photo, Plan, Project};
+use checkflat_core::models::{Observation, Photo, Plan, Project, Visit};
 use checkflat_core::paths::plan_tiles_dir;
 use checkflat_core::refs;
 use checkflat_core::repo::tiles::{self, TileManifest};
 use checkflat_core::repo::sequences::{self, FreezeSource};
-use checkflat_core::repo::{fractions, observations, photos, plans, projects};
-use checkflat_core::reports::fraction_names;
+use checkflat_core::repo::{fractions, observations, photos, plans, projects, visits};
+use checkflat_core::reports::{fraction_names, ReportVisit};
 use checkflat_core::CoreError;
 use checkflat_core::rusqlite::Connection;
 use serde::Serialize;
@@ -48,6 +48,21 @@ pub struct ReportSource {
     /// The included open observations by reference — fraction (natural order, blank first), then
     /// number — each with its photos in the order they were added (D-030, replacing "newest first").
     pub observations: Vec<(Observation, Vec<Photo>)>,
+    /// The visit the report is made in: the open one, else the latest (D-032); `None` when the
+    /// project has had none.
+    pub visit: Option<Visit>,
+    /// The project's visits, so a closed observation can say which one opened and closed it.
+    pub visits: Vec<Visit>,
+    /// Every closed observation of the selected fractions since the project started, by reference
+    /// like the open ones; the report prints them without photos (client 2026-10-01, D-032).
+    pub closed: Vec<Observation>,
+}
+
+impl ReportSource {
+    /// The visit as the report's metadata names it.
+    pub fn report_visit(&self) -> Option<ReportVisit> {
+        self.visit.as_ref().map(|v| ReportVisit { id: v.id.clone(), number: v.number, date: v.date.clone() })
+    }
 }
 
 /// The selection as the project's canonical codes: each `""` or one of the project's fractions
@@ -76,7 +91,8 @@ fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> R
 /// `zone`: IANA time-zone name of the device; `utc_offset_min`: its current offset (fallback);
 /// `selection`: the fractions to include, `None` for all (D-030).
 ///
-/// Also **freezes the numbering sequences of the observations it returns** (D-031), through
+/// Also **freezes the numbering sequences of the observations it returns**, open and closed
+/// (D-031, D-032), through
 /// [`sequences::freeze`], in one transaction with the reads: the refs the PDF will print can then
 /// never change, not even by a delete during the render. A run that fails or is killed after
 /// this point still froze them (the safe side: gaps stay; Martín's decision 1, 2026-12-14). A
@@ -85,9 +101,11 @@ fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> R
 pub fn collect(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang, zone: &str, utc_offset_min: i32, selection: Option<&[String]>) -> Result<ReportSource> {
     let tx = conn.unchecked_transaction().map_err(CoreError::from)?;
     let mut source = read_source(&tx, data_dir, project_id, lang, zone, utc_offset_min, selection)?;
-    sequences::freeze(&tx, project_id, source.observations.iter().map(|(o, _)| o.seq_key.as_str()), FreezeSource::Report)?;
+    // The closed section prints refs too (D-032), so its sequences freeze like the open ones.
+    let keys = source.observations.iter().map(|(o, _)| o.seq_key.as_str()).chain(source.closed.iter().map(|o| o.seq_key.as_str()));
+    sequences::freeze(&tx, project_id, keys, FreezeSource::Report)?;
     tx.commit().map_err(CoreError::from)?;
-    for (o, _) in &mut source.observations {
+    for o in source.observations.iter_mut().map(|(o, _)| o).chain(source.closed.iter_mut()) {
         o.provisional = false;
     }
     Ok(source)
@@ -100,11 +118,16 @@ fn read_source(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang,
         .into_iter()
         .map(|plan| PlanSource { tiles_dir: plan_tiles_dir(&plan.project_id, &plan.id).resolve(data_dir), plan })
         .collect();
-    let mut open = observations::list_open_for_project(conn, project_id)?;
-    if let Some(sel) = &selection {
-        open.retain(|o| sel.iter().any(|c| c.to_lowercase() == o.fraction.to_lowercase()));
-    }
-    open.sort_by(|a, b| refs::fraction_cmp(&a.fraction, &b.fraction).then(a.seq.cmp(&b.seq)).then_with(|| a.id.cmp(&b.id)));
+    // The same selection and the same order for the open and the closed observations.
+    let select = |mut list: Vec<Observation>| {
+        if let Some(sel) = &selection {
+            list.retain(|o| sel.iter().any(|c| c.to_lowercase() == o.fraction.to_lowercase()));
+        }
+        list.sort_by(|a, b| refs::fraction_cmp(&a.fraction, &b.fraction).then(a.seq.cmp(&b.seq)).then_with(|| a.id.cmp(&b.id)));
+        list
+    };
+    let open = select(observations::list_open_for_project(conn, project_id)?);
+    let closed = select(observations::list_closed_for_project(conn, project_id)?);
     let observations = open
         .into_iter()
         .map(|o| Ok((photos::list_for_observation(conn, &o.id)?, o)))
@@ -120,6 +143,9 @@ fn read_source(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang,
         fraction_names,
         plans,
         observations,
+        visit: visits::current(conn, project_id)?,
+        visits: visits::list(conn, project_id)?,
+        closed,
     })
 }
 
@@ -135,7 +161,46 @@ pub struct ReportData {
     pub fractions: String,
     pub project: ProjectData,
     pub labels: Labels,
+    /// The visit the report is made in (D-032); `None` for a project with no visit.
+    pub visit: Option<VisitData>,
+    /// "Closed in this visit (n)" / "Fechadas nesta visita (n)", and the list under it (the cover).
+    pub closed_here_title: String,
+    pub closed_here: Vec<ClosedHereData>,
     pub observations: Vec<ObservationData>,
+    /// "Closed observations (n)": the separate section after the open ones, without photos.
+    pub closed_title: String,
+    pub closed: Vec<ClosedData>,
+}
+
+/// The cover's visit line, and the attendees only when someone is named.
+#[derive(Debug, Clone, Serialize)]
+pub struct VisitData {
+    /// `Visita 2 · 16.12.2026`.
+    pub label: String,
+    pub attendees: String,
+}
+
+/// One line of the cover's list of what this visit closed.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClosedHereData {
+    #[serde(rename = "ref")]
+    pub display_ref: String,
+    pub plan_title: String,
+    /// The start of the description, on one line.
+    pub text: String,
+}
+
+/// One closed observation of the closed section: no photos, no plan snapshot.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClosedData {
+    #[serde(rename = "ref")]
+    pub display_ref: String,
+    pub plan_title: String,
+    pub description: String,
+    /// `Aberta na Visita 1 · 10.12.2026`.
+    pub opened: String,
+    /// `Fechada na Visita 2 · 16.12.2026`.
+    pub closed: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +221,7 @@ pub struct Labels {
     pub images: String,
     pub no_snapshot: String,
     pub no_observations: String,
+    pub attendees: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,6 +297,26 @@ fn labels(lang: Lang) -> Labels {
         images: s("report.images"),
         no_snapshot: s("report.no_snapshot"),
         no_observations: s("report.no_observations"),
+        attendees: s("report.attendees"),
+    }
+}
+
+/// `yyyy-mm-dd` (a visit's date) as `dd.mm.yyyy`; anything else as it is.
+fn dmy(date: &str) -> String {
+    match date.split('-').collect::<Vec<_>>()[..] {
+        [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => format!("{d}.{m}.{y}"),
+        _ => date.to_string(),
+    }
+}
+
+/// The start of a description on one line: whitespace collapsed, cut after `max` characters.
+fn description_start(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = flat.chars().collect();
+    if chars.len() <= max {
+        flat
+    } else {
+        format!("{}…", chars[..max - 1].iter().collect::<String>().trim_end())
     }
 }
 
@@ -238,7 +324,8 @@ fn labels(lang: Lang) -> Labels {
 /// file), then snapshots and photos. Overviews are made once per plan and shared by its
 /// observations.
 pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
-    let ReportSource { project, lang, clock, created_at, fraction_names, plans, observations, .. } = src;
+    let ReportSource { project, lang, clock, created_at, fraction_names, plans, observations, visit, visits, closed, .. } = src;
+    let plan_titles: HashMap<String, String> = plans.iter().map(|p| (p.plan.id.clone(), p.plan.title.clone())).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut stats = Stats { observations: observations.len(), ..Stats::default() };
     let plans: HashMap<&str, (&PlanSource, Option<TileManifest>)> =
@@ -332,6 +419,49 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         });
     }
 
+    // The closed section and the cover's list: text only, so no image work however many there are.
+    let n = |k: usize| k.to_string();
+    let visit_label = |id: Option<&str>| id.and_then(|id| visits.iter().find(|v| v.id == id));
+    let closed_data: Vec<ClosedData> = closed
+        .iter()
+        .map(|o| {
+            let opened = match visit_label(o.created_visit_id.as_deref()) {
+                Some(v) => t(lang, "report.opened_in", &[("number", &n(v.number as usize)), ("date", &dmy(&v.date))]),
+                None => t(lang, "report.opened_on", &[("date", &clock.date(&o.created_at))]),
+            };
+            let closed = match (visit_label(o.resolved_visit_id.as_deref()), o.resolved_at.as_deref()) {
+                (Some(v), _) => t(lang, "report.closed_in", &[("number", &n(v.number as usize)), ("date", &dmy(&v.date))]),
+                (None, Some(at)) => t(lang, "report.closed_on", &[("date", &clock.date(at))]),
+                (None, None) => String::new(),
+            };
+            ClosedData {
+                display_ref: o.display_ref.clone(),
+                plan_title: plan_titles.get(&o.plan_id).cloned().unwrap_or_default(),
+                description: o.description.clone(),
+                opened,
+                closed,
+            }
+        })
+        .collect();
+    let closed_here: Vec<ClosedHereData> = visit
+        .as_ref()
+        .map(|v| {
+            closed
+                .iter()
+                .filter(|o| o.resolved_visit_id.as_deref() == Some(v.id.as_str()))
+                .map(|o| ClosedHereData {
+                    display_ref: o.display_ref.clone(),
+                    plan_title: plan_titles.get(&o.plan_id).cloned().unwrap_or_default(),
+                    text: description_start(&o.description, 80),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let visit_data = visit.as_ref().map(|v| VisitData {
+        label: t(lang, "report.visit_line", &[("number", &n(v.number as usize)), ("date", &dmy(&v.date))]),
+        attendees: v.attendees.clone(),
+    });
+
     let data = ReportData {
         lang: lang.code(),
         region: match lang {
@@ -343,7 +473,12 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         fractions: fraction_names.join(", "),
         project: ProjectData { name: project.name, address: project.address, code: project.code },
         labels: labels(lang),
+        visit: visit_data,
+        closed_here_title: t(lang, "report.closed_here", &[("count", &n(closed_here.len()))]),
+        closed_here,
         observations: out,
+        closed_title: t(lang, "report.closed_title", &[("count", &n(closed_data.len()))]),
+        closed: closed_data,
     };
     Ok(ReportInput { data, files, stats })
 }
