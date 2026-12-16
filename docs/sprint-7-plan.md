@@ -137,3 +137,89 @@ All gates green locally and in CI (checks, signed APK with its size delta, Windo
 2. `collect` freezes only through `checkflat_core::repo::sequences::freeze` (no freeze SQL in the report crate).
 3. D-031 and the PR description say plainly: **existing sequences are frozen by migration 3, so renumbering applies only to sequences with no numbers yet** (to tell the client).
 4. Stop with the PR open and CI green; the super review is not run here.
+
+---
+
+# Part 7c: visits and follow-ups (plan approved 2026-12-16)
+
+## Context
+M8 and the client's report rule of 2026-10-01 are the last open part of Sprint 7. Today every observation is open for ever: nothing writes `visit`, `created_visit_id`, `resolved_visit_id`, `resolved_at` or `photo.visit_id`. 7c adds visits, follow-up (resolve / reopen) and the closed part of the report.
+
+Branch `sprint-7c` from `main` (`dec0a75`), one PR into `main`. **Migration 4** → super review before the merge (set up by Martín); stop with the PR open, CI green and E1–E8 recorded. Out of scope: archive import/export, the Sprint 8 must-fixes, the S2 summary table, the S3 report filter. Client answers come later; **question 1 (section 9) must be settled before the merge**.
+
+**Martín's addition at approval (2026-12-16):** when the open visit's date is not today, "+" and Resolver ask "Continuar a Visita N (dd.mm) ou terminar e iniciar nova?" (EN/PT), with a test and an emulator check (**E8**). Reading used here: the question is asked on the first "+" or Resolver of that visit in this run of the app; after "Continuar" it is not asked again for that visit until the app restarts (otherwise 50 observations would mean 50 questions). "Terminar e iniciar nova" closes the old visit and opens the start dialog (date today); Cancelar does nothing.
+
+## 1. What the schema has
+
+| Need | v3 today | Verdict |
+|---|---|---|
+| Visit with date, attendees | `visit(id, project_id, date, attendees, notes, report_lang, created_at)` | enough |
+| Visit an observation was created in | `observation.created_visit_id` | exists, always NULL |
+| Resolved visit and date | `resolved_visit_id`, `resolved_at` | exist, always NULL |
+| Visit a photo was taken in | `photo.visit_id` | exists, always NULL |
+| Is a visit open or closed | nothing | **add `visit.closed_at`** |
+| One open visit per project | nothing | **add a partial unique index** |
+| A fixed "Visita 2" for printed reports | nothing | **add `visit.number`** |
+
+`visit.notes` and `visit.report_lang` stay unused (the language is chosen at generation, D-028).
+
+## 2. Migration 4 (`migrations.rs`, `SQL_V4`, `LATEST_VERSION = 4`)
+Additive plain SQL; no `foreign_key_check()` (D-031: an old dangling row must not stop the app starting).
+1. `ALTER TABLE visit ADD COLUMN number INTEGER NOT NULL DEFAULT 0`, `ADD COLUMN closed_at TEXT`.
+2. **Visita 1:** for each project with observations that have no `created_visit_id`, one visit (a temp table holds project → new id): UUID from `randomblob`, date = `COALESCE(date(min(created_at)), date('now'))` of those observations (UTC day, editable), `created_at` = their first `created_at`.
+3. Fill only the NULLs: `created_visit_id` of those observations and `visit_id` of their photos. `updated_at` untouched. Nothing is deleted and no non-NULL value is overwritten.
+4. Number every visit per project by `(created_at, id)`; close every visit (`closed_at` = now), so the next "+" asks to start a visit instead of silently recording the next trip in Visita 1.
+5. `UNIQUE INDEX (project_id, number)` and `UNIQUE INDEX (project_id) WHERE closed_at IS NULL`.
+
+Why a real row and not "NULL means visit 1": every query, the report and the Sprint 8 archive would otherwise carry that special case for good. Limit: a project really visited several times becomes one Visita 1 (client question 1). Backup: D-008 writes `checkflat.db.bak-v3`, unchanged.
+
+## 3. Core
+- **`repo/visits.rs`** + `models::Visit { id, projectId, number, date, attendees, closedAt, createdAt }`: `start` (refuses with `visit_open`; number = max + 1; date `yyyy-mm-dd` validated; attendees trimmed, ≤ 500 characters), `update` (date, attendees; also after closing), `close`, `discard` (open visit nothing refers to, `visit_in_use` otherwise), `open_for`, `current` (the open one, else the latest), `list`, `status` (latest visit + counts: open from earlier visits, resolved here, new here).
+- **`observations.rs`:** `create_observation` needs an open visit (`no_open_visit`) and records it on the observation and its photos; photos added in an edit get the open visit (NULL if none is open: an office edit stays possible); `resolve` (needs an open visit; stores visit and time; idempotent); `reopen` (only in the visit that resolved it: `reopen_other_visit`; `no_open_visit` when none is open); `list_for_project` (all), `list_closed_for_project`.
+- **Carry-over is derived, not copied:** open and created in an earlier visit. "Leave it open" is no action.
+- **`fractions::summary`** gains `closed`; "Sem fração" and unlisted codes also appear when they have only closed observations.
+- **Numbering (7b) unchanged:** resolved observations keep their place in the sequence and renumber with it while it is provisional.
+
+## 4. Report
+- **Visit:** the open one, else the latest; a project with no visit gets no visit line.
+- **Cover:** "Visita 2 · 16.12.2026"; attendees only if filled; the existing report date and fractions; "Fechadas nesta visita (n)" with ref, plan and the start of the description (left out when empty).
+- **Open observations:** as today, ascending by reference.
+- **"Observações fechadas":** all closed since the project started, same fraction selection and order; **text only** (ref, plan, description, opened in / closed in with visit and date), so memory stays flat.
+- **Freeze:** `collect` freezes the sequences of open **and** closed observations, through `sequences::freeze`, in the same transaction (7b decision 1).
+- **Metadata:** `ReportMeta` gains an optional `visit { id, number, date }` (`#[serde(default)]`); **`META_VERSION` stays 2** (a bump would hide every existing report). The history row shows the visit; file names do not change.
+
+## 5. UI (EN/PT)
+- **Visit card** on the project screen, above Frações: status, attendees, counts; Iniciar / Editar / Terminar (says how many open observations pass on) / Anular while empty.
+- **Start dialog** (date today, attendees optional). "+" on a plan and Resolver open it when no visit is open, then continue. **Visit gate** (Martín's addition): open visit whose date is not today → "Continuar a Visita N (dd.mm) ou terminar e iniciar nova?" [Continuar] [Terminar e iniciar nova] [Cancelar].
+- **Observation list:** chips Em aberto (default) / Resolvidas / Novas nesta visita, combined with the fraction chips, kept in the route; each row a 44 px Resolver / Reabrir button beside the tap area; thumbnails only for the rows shown.
+- **Plan:** resolved pins green, under the open ones; Resolver / Reabrir takes the place of "+" while a pin is selected (360 px has no room for a sixth button). Resolved in an earlier visit: "resolvida", no button.
+- **Report card:** counts read "5 em aberto · 3 fechadas"; history rows show the visit.
+
+## 6. Tests
+- **Migration v3 → v4** on a fixture written with migrations 1–3 and real-looking data (UUIDs, Portuguese texts, ISO times around midnight and the DST change, both numbering scopes with gaps, `report` and `migration` freeze rows, annotated photos, a project with no observations, a code missing from the fraction list, a visit row that already exists): every column of every table equal to the v3 file except the filled NULLs; Visita 1 exactly where expected, closed, right date; `.bak-v3` is the untouched v3 file and no `.bak-v4` on reopening; a failure at the first statement and one after the backfill leave v3 with every row; v1 → v4 and v2 → v4; a dangling row does not stop startup. Also run by hand on a copy of the emulator's 7b database (never committed).
+- **Core:** one open visit (rule and index); visit on observations and photos; resolve, reopen in the same visit, refusal in a later one; carry-over across three visits; discard refused once used; a provisional sequence with a resolved row renumbers.
+- **Report:** closed section, order, no closed photo in the PDF; cover list only this visit's; attendees absent when empty; subset by fraction; a sequence with only closed observations freezes; v2 metadata without `visit` still listed.
+- **Frontend:** filters and route memory, which action a pin offers, the start-visit prompt, **the visit gate** (no visit → start; open today → ok; open earlier date → ask; after Continuar → ok), error texts.
+- **Mutation checks:** closed left out of the freeze; the backfill overwriting non-NULLs; no open-visit check; reopen allowed in a later visit; the cover listing all closed; the gate asking for a visit of today.
+- Gates: `pnpm check`, `pnpm test`, `cargo test --workspace --all-features`, clippy `-D warnings`; core and report tests on Windows CI. Test helpers and `dev_seed_observations` start a visit first.
+
+## 7. Device checks
+Emulator (7b data backed up first): **E1** 7b → 7c upgrade (v4, `.bak-v3`, Visita 1 closed, refs and old reports intact); **E2** start Visita 2, resolve two, reopen one, add one, report (cover, closed section, history row); **E3** Visita 3: the earlier closed one is in the section but not on the cover and has no Reabrir; **E4** report on a fraction with only closed observations; **E5** kill mid-visit and behind the camera; **E6** 360 px and large font, EN/PT, the date field; **E7** delete in a provisional sequence that has a resolved observation; **E8 (addition)** the visit gate: an open visit dated yesterday → "+" and Resolver ask; Continuar → no further question; Terminar e iniciar nova → new visit dated today; Cancelar → nothing changes; an open visit dated today → no question.
+P30 (Martín, by touch, installed over build 100): E1–E3, E6, E8 and the full report's time (≈ 21 s expected). Windows: CI only; items added to D-029's checklist, pending the preview.
+
+## 8. Commits, docs, super review
+1. First commit: this plan. Then one commit each: migration → visits → resolve/reopen and summary → report data and freeze → template and metadata → commands → UI → frontend tests.
+2. Docs: **D-032**, CHANGELOG, plan §0, §3 (data model v4), §4.
+3. Draft PR after the first push; ready when CI is green and E1–E8 are recorded. Super review set up by Martín. Focus listed in the PR: the backfill and "only NULLs filled", failure leaves v3, the one-open-visit rule, closed observations in the freeze transaction, old report metadata still readable, the visit gate, EN/PT texts.
+
+## 9. Questions for the client
+Work starts on the defaults; **question 1 before the merge**.
+1. Everything recorded so far becomes "Visita 1" in each project. Has he visited some building more than once with the app? *(Default: one Visita 1, date editable.)*
+2. Closed observations in the report: is text enough (ref, plan, description, when opened and closed), or does he also want the plan crop? *(Default: text only.)*
+3. A closed problem comes back at a later visit: reopen the same number, or a new observation? *(Default: a new one; a closed one can be reopened only in the visit that closed it.)*
+4. At a follow-up, may an open observation get photos beyond the limit of 3? *(Default: no, 3 in total.)*
+5. Closed observations on the plan: stay visible in green, or disappear? *(Default: visible.)*
+6. Cover: both the visit date and the report date? *(Default: both.)*
+
+## 10. Decisions accepted by approving
+Visita 1 is created by the migration and starts closed; a new observation needs an open visit and the app offers to start one; an observation can be resolved in the visit it was created in; a terminated visit cannot be reopened and only an empty one can be discarded; Resolver replaces "+" in the selected pin's bar; the visit gate above.
