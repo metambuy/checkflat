@@ -61,6 +61,10 @@ pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, 
     run_db(app, move |c, dir| {
         let plan = plans::get(c, &plan_id)?;
         let project = projects::get(c, &plan.project_id)?;
+        // Saving needs an open visit (D-032): the seed starts one dated today when none is open.
+        if checkflat_core::repo::visits::open_for(c, &project.id)?.is_none() {
+            checkflat_core::repo::visits::start(c, &project.id, &checkflat_core::clock::now_iso()[..10], "")?;
+        }
         // The observations cycle over three fraction codes (the project's own first, topped up
         // from the defaults; the save adds the new ones), so the list's filter has something to
         // filter. In a project that numbers per fraction each code runs its own sequence.

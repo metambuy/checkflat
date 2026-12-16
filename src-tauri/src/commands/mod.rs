@@ -8,3 +8,4 @@ pub mod projects;
 pub mod report;
 pub mod settings;
 pub mod tiles;
+pub mod visits;

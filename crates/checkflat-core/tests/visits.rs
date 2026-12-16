@@ -183,7 +183,7 @@ fn a_follow_up_carries_the_open_ones_across_three_visits() {
     let s = status(&conn);
     assert_eq!((s.carried_open, s.new_here, s.resolved_here, s.open_total), (1, 0, 2, 1), "only c is left open, carried from visit 1");
     let open: Vec<_> = observations::list_open_for_project(&conn, &pid).unwrap().into_iter().map(|o| o.id).collect();
-    assert_eq!(open, [c.id.clone()]);
+    assert_eq!(open, std::slice::from_ref(&c.id));
     let closed: Vec<_> = observations::list_closed_for_project(&conn, &pid).unwrap();
     assert_eq!(closed.len(), 3);
     assert_eq!(observations::list_for_project(&conn, &pid).unwrap().len(), 4);
