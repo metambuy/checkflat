@@ -795,3 +795,69 @@ fn migration_4_adds_nothing_where_there_is_nothing_to_visit() {
     assert_eq!(conn.query_row("SELECT number FROM visit WHERE id = 'vx'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     assert_eq!(common::count(&conn, "visit"), 3, "pf and pd still get theirs");
 }
+
+/// Manual check (Sprint 7c): migration 4 on a copy of a real v3 database, e.g. the emulator's.
+/// `CHECKFLAT_DB_COPY=<dir holding checkflat.db> cargo test -p checkflat-core --test migrations
+/// -- --ignored --nocapture a_copy_of_a_real_v3_database`. Never run it on the live data; the copy
+/// gets its `.bak-v3` next to it. Prints what changed and fails on any unexpected difference.
+#[test]
+#[ignore]
+fn a_copy_of_a_real_v3_database_migrates_keeping_every_row() {
+    let Ok(dir) = std::env::var("CHECKFLAT_DB_COPY") else {
+        eprintln!("CHECKFLAT_DB_COPY not set: nothing to check");
+        return;
+    };
+    let path = Path::new(&dir).join("checkflat.db");
+    let columns = |c: &Connection, table: &str, skip: &[&str]| -> String {
+        let cols: Vec<String> = c
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .filter(|n| !skip.contains(&n.as_str()))
+            .collect();
+        format!("SELECT {} FROM {table} ORDER BY id", cols.iter().map(|n| format!("quote({n})")).collect::<Vec<_>>().join(" || '|' || "))
+    };
+    let dump = |c: &Connection, sql: &str| -> Vec<String> { c.prepare(sql).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect() };
+    let skip_obs = ["created_visit_id"];
+    let skip_photo = ["visit_id"];
+    let before = {
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&c), 3, "this is a v3 copy");
+        let frozen: Vec<String> = dump(&c, "SELECT project_id || '|' || quote(seq_key) || '|' || source FROM sequence_freeze ORDER BY 1");
+        (
+            dump(&c, &columns(&c, "observation", &skip_obs)),
+            dump(&c, &columns(&c, "photo", &skip_photo)),
+            dump(&c, &columns(&c, "project", &[])),
+            dump(&c, &columns(&c, "plan", &[])),
+            frozen,
+            dump(&c, "SELECT CAST(count(*) AS TEXT) FROM observation WHERE created_visit_id IS NOT NULL"),
+            common::count(&c, "visit"),
+        )
+    };
+    let started = std::time::Instant::now();
+    let conn = db::open(&path).unwrap().conn;
+    eprintln!("migrated in {:?}", started.elapsed());
+    assert_eq!(migrations::current_version(&conn).unwrap(), 4);
+    assert_eq!(dump(&conn, &columns(&conn, "observation", &skip_obs)), before.0, "observations unchanged");
+    assert_eq!(dump(&conn, &columns(&conn, "photo", &skip_photo)), before.1, "photos unchanged");
+    assert_eq!(dump(&conn, &columns(&conn, "project", &[])), before.2, "projects unchanged");
+    assert_eq!(dump(&conn, &columns(&conn, "plan", &[])), before.3, "plans unchanged");
+    assert_eq!(dump(&conn, "SELECT project_id || '|' || quote(seq_key) || '|' || source FROM sequence_freeze ORDER BY 1"), before.4, "freezes unchanged");
+    let nulls: i64 = conn.query_row("SELECT count(*) FROM observation WHERE created_visit_id IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(nulls, 0, "every observation has a visit now");
+    let open: i64 = conn.query_row("SELECT count(*) FROM visit WHERE closed_at IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(open, 0);
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    assert!(Path::new(&dir).join("checkflat.db.bak-v3").is_file());
+    assert!(!Path::new(&dir).join("checkflat.db.bak-v4").exists());
+    let rows: Vec<String> = dump(
+        &conn,
+        "SELECT p.name || ': ' || count(DISTINCT v.id) || ' visit(s), ' || count(DISTINCT o.id) || ' observation(s), visit dates ' || coalesce(group_concat(DISTINCT v.date), '-') FROM project p LEFT JOIN visit v ON v.project_id = p.id LEFT JOIN observation o ON o.project_id = p.id GROUP BY p.id ORDER BY p.name",
+    );
+    eprintln!("visits before: {} · observations with a visit before: {}", before.6, before.5[0]);
+    for r in rows {
+        eprintln!("  {r}");
+    }
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## Sprint 7c: 2026-12-16 (visits and follow-ups, database migration 4; D-032)
+- **Visits.** A project has visits: start one (date, optional attendees), end it, at most one open at a time. A new observation is saved in the open visit, and so are its photos. Without an open visit the app offers to start one.
+- **Follow-up.** What is still open when a visit ends is carried to the next one. In a visit an observation can be **resolved** (Resolver) and, in the same visit, **reopened** (Reabrir); a problem that comes back later is a new observation. Resolved pins are green on the plan.
+- **List.** Em aberto / Resolvidas / Novas nesta visita, together with the fraction filter.
+- **Report.** The open observations in ascending order as before, then a separate section with **all closed observations since the project started**, without photos (reference, plan, description, where it was opened and closed). The cover names the visit, its attendees (only when filled) and what was closed in this visit. The report history names the visit.
+- **Visit date check (Martín's addition).** When the open visit is not dated today, "+" and Resolver ask "Continuar a Visita N (dd.mm) ou terminar e iniciar nova?". After "Continuar" the question is not repeated for that visit until the app is restarted.
+- **Existing projects.** Everything recorded before this update becomes **Visita 1** of its project (closed, dated the day of its first observation); no observation, photo, number or report changes. The first "+" asks to start a visit.
+- **Database migration 4**, with the usual backup of the previous database (`checkflat.db.bak-v3`) before it runs.
+- Tests: Rust 211 (was 191), frontend 188 (was 176). Emulator checks E1–E8 in D-032; P30 and Windows results pending. A super review before the merge.
+
 ## Sprint 7b: 2026-12-14 (numbering rule B, database migration 3; D-031)
 - **Numbers close up after a delete until the first report, and are fixed after it** (the client's answer of 2026-12-13). A sequence is the project when numbers run per project, otherwise each fraction and the observations without one. Until a generated report includes it, deleting an observation moves the later numbers of that sequence down by one (`LAM-A-03` becomes `LAM-A-02`) and the next new one takes the next free number. From the first report on, a deleted number is never reused, as before. Deleting a report does not change this.
 - **Existing projects are fixed from the start.** The update freezes every sequence that already has numbers, because those numbers may be in reports already sent. Renumbering applies only to sequences that get their first number after the update.

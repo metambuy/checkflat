@@ -157,7 +157,7 @@
   <ErrorBanner {error} ondismiss={() => (error = null)} />
 
   {#if loaded && rows.length > 0}
-    <div class="chips" role="group" aria-label={t("observations.status")}>
+    <div class="chips status" role="group" aria-label={t("observations.status")}>
       {#each ["open", "resolved", "new"] as const as s (s)}
         {#if s !== "new" || currentVisitId !== null}
           <button type="button" class="chip" class:on={status === s} aria-pressed={status === s} onclick={() => (status = s)}>{statusLabel(s)} ({counts[s]})</button>
@@ -199,7 +199,7 @@
               </span>
               <span class="text">
                 <span class="head"><strong class="ref">{row.ref}</strong>{#if row.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}{#if row.resolvedAt !== null}<span class="resolved">{t("observations.resolved")}</span>{/if}</span>
-                <span class="plan">{row.planTitle}{#if row.resolvedAt !== null && row.resolvedVisitNumber !== null} · {t("observations.resolved_in", { number: row.resolvedVisitNumber })}{/if}</span>
+                <span class="plan">{row.planTitle}{#if row.resolvedAt !== null && row.resolvedVisitNumber !== null}{" · "}{t("observations.resolved_in", { number: row.resolvedVisitNumber })}{/if}</span>
                 <span class="desc">{descriptionStart(row.description)}</span>
               </span>
             </button>
@@ -222,6 +222,9 @@
   .list-screen > :global(.banner) { margin: 0.4rem 12px; }
   .chips { display: flex; gap: 0.5rem; padding: 0.5rem 12px; overflow-x: auto; background: #fff; border-bottom: 1px solid #ddd; flex: none; }
   .chip { flex: none; border-radius: 22px; }
+  /* The three statuses wrap instead of scrolling sideways: none may be cut off at 360 px or with a large font. */
+  .chips.status { flex-wrap: wrap; overflow-x: visible; }
+  .chips.status .chip { flex: 0 1 auto; max-width: 100%; }
   .chip.on { background: #143c78; color: #fff; border-color: #143c78; }
   .scroller { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
   .pad { padding: 0 16px; }
