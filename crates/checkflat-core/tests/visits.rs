@@ -6,6 +6,7 @@ use std::path::Path;
 
 use checkflat_core::models::{Observation, Plan, Visit};
 use checkflat_core::refs::Scope;
+use checkflat_core::reports;
 use checkflat_core::repo::sequences::{self, FreezeSource};
 use checkflat_core::repo::{fractions, observations, photos, plans, projects, visits};
 use checkflat_core::rusqlite::Connection;
@@ -220,6 +221,57 @@ fn only_an_empty_open_visit_can_be_discarded() {
     observations::update_observation(&conn, dir.path(), &a.id, "texto", &[common::staged_photo(dir.path())], &[], &[]).unwrap();
     assert_eq!(code(visits::discard(&conn, &v3.id).unwrap_err()), "visit_in_use");
     assert_eq!(code(visits::discard(&conn, "missing").unwrap_err()), "not_found");
+}
+
+#[test]
+fn starting_a_visit_can_end_the_open_one_in_the_same_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, _plan) = setup(dir.path(), Scope::Project);
+    let v1 = start(&conn, &pid, "2026-12-10");
+    // Without `replacing` it is refused, as before.
+    assert_eq!(code(visits::start(&conn, &pid, "2026-12-16", "").unwrap_err()), "visit_open");
+    // A bad date fails before anything is ended: the old visit is still open.
+    assert_eq!(code(visits::start_replacing(&conn, &pid, Some(&v1.id), "16-12-2026", "").unwrap_err()), "validation");
+    assert!(visits::current(&conn, &pid).unwrap().unwrap().is_open());
+    // Naming a visit that is not this project's open one ends nothing and is still refused.
+    let other = projects::create(&conn, "Outra obra", "").unwrap().id;
+    let other_visit = start(&conn, &other, "2026-12-10");
+    assert_eq!(code(visits::start_replacing(&conn, &pid, Some(&other_visit.id), "2026-12-16", "").unwrap_err()), "visit_open");
+    assert!(visits::get(&conn, &other_visit.id).unwrap().is_open(), "another project's visit is not touched");
+    assert!(visits::get(&conn, &v1.id).unwrap().is_open());
+    // The real thing: the old one ends and the new one is number 2, open.
+    let v2 = visits::start_replacing(&conn, &pid, Some(&v1.id), "2026-12-16", "Eng. Silva").unwrap();
+    assert_eq!((v2.number, v2.date.as_str(), v2.attendees.as_str()), (2, "2026-12-16", "Eng. Silva"));
+    assert!(v2.is_open());
+    assert!(!visits::get(&conn, &v1.id).unwrap().is_open());
+    assert_eq!(visits::list(&conn, &pid).unwrap().iter().filter(|v| v.is_open()).count(), 1);
+}
+
+#[test]
+fn a_visit_that_a_report_names_cannot_be_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (conn, pid, _plan) = setup(data, Scope::Project);
+    let v1 = start(&conn, &pid, "2026-12-10");
+    let report = |v: Option<&Visit>, name: &str| reports::NewReport {
+        name: name.into(),
+        lang: "pt".into(),
+        fractions: None,
+        visit: v.map(|v| reports::ReportVisit { id: v.id.clone(), number: v.number, date: v.date.clone() }),
+        pages: 1,
+        created_at: "2026-12-10T10:00:00.000Z".into(),
+    };
+    // A report of another moment, naming no visit, does not matter.
+    reports::write_report(data, &pid, "20261210T100000000Z", b"%PDF", report(None, "Obra - 2026-12-10.pdf")).unwrap();
+    // A report naming it does: a new visit would take its number again.
+    reports::write_report(data, &pid, "20261210T110000000Z", b"%PDF", report(Some(&v1), "Obra - 2026-12-10 - Visita 1.pdf")).unwrap();
+    assert_eq!(code(visits::discard_unreported(&conn, data, &v1.id).unwrap_err()), "visit_in_use");
+    assert!(visits::get(&conn, &v1.id).is_ok(), "still there");
+    // Delete the report from the history and the visit started by mistake can go.
+    reports::delete(data, &data.join("share"), &pid, "20261210T110000000Z").unwrap();
+    visits::discard_unreported(&conn, data, &v1.id).unwrap();
+    assert!(visits::list(&conn, &pid).unwrap().is_empty());
+    assert_eq!(code(visits::discard_unreported(&conn, data, "missing").unwrap_err()), "not_found");
 }
 
 #[test]

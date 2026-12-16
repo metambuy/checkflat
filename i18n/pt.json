@@ -234,11 +234,11 @@
   "observations.resolved_in": "Resolvida na Visita {number}",
   "observations.resolved": "Resolvida",
   "observations.open_closed": "{open} em aberto · {closed} fechadas",
-  "observations.closed_only": "{closed} fechadas",
+  "observations.open_closed_one": "{open} em aberto · {closed} fechada",
   "report.visit": "Visita {number}",
   "error.no_open_visit": "Não há nenhuma visita em curso. Inicie uma visita primeiro.",
   "error.visit_open": "Já há uma visita em curso neste projeto. Termine-a antes de iniciar outra.",
-  "error.visit_in_use": "Esta visita já tem observações ou fotos registadas: pode terminá-la, mas não anulá-la.",
+  "error.visit_in_use": "Esta visita já tem observações, fotos ou um relatório registados: pode terminá-la, mas não anulá-la.",
   "error.reopen_other_visit": "Só se pode reabrir uma observação na visita em que foi resolvida. Se o problema voltou, registe uma observação nova.",
   "report.item_visit": "{date} · {visit} · {fractions} · {lang} · {pages} · {size}"
 }

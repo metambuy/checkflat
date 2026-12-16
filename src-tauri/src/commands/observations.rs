@@ -24,7 +24,6 @@ pub struct ObservationRow {
     #[serde(flatten)]
     pub observation: Observation,
     pub plan_title: String,
-    pub created_visit_number: Option<i64>,
     pub resolved_visit_number: Option<i64>,
     pub photo_id: Option<String>,
     pub thumb_path: Option<String>,
@@ -46,7 +45,6 @@ pub async fn list_observations(app: AppHandle, project_id: String) -> AppResult<
                 let photo = first.remove(&o.id);
                 ObservationRow {
                     plan_title: titles.get(&o.plan_id).cloned().unwrap_or_default(),
-                    created_visit_number: number_of(&o.created_visit_id),
                     resolved_visit_number: number_of(&o.resolved_visit_id),
                     photo_id: photo.as_ref().map(|p| p.id.clone()),
                     thumb_path: photo

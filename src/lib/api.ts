@@ -117,8 +117,7 @@ export interface DeleteEffect {
  */
 export interface ObservationRow extends Observation {
   planTitle: string;
-  /** Number of the visit that created it / resolved it (null: none, or a visit that is gone). */
-  createdVisitNumber: number | null;
+  /** Number of the visit that resolved it (null: not resolved, or a visit that is gone). */
   resolvedVisitNumber: number | null;
   photoId: string | null;
   thumbPath: string | null;
@@ -335,9 +334,9 @@ export const api = {
   fractionSummary: (projectId: string) => invoke<FractionCount[]>("fraction_summary", { projectId }),
   /** The visit card: the open visit (else the latest) with the follow-up counts (D-032). */
   getVisitStatus: (projectId: string) => invoke<VisitStatus>("get_visit_status", { projectId }),
-  listVisits: (projectId: string) => invoke<Visit[]>("list_visits", { projectId }),
-  /** `date`: `yyyy-mm-dd`. Refused (`visit_open`) while another visit is open. */
-  startVisit: (projectId: string, date: string, attendees: string) => invoke<Visit>("start_visit", { projectId, date, attendees }),
+  /** `date`: `yyyy-mm-dd`. Refused (`visit_open`) while another visit is open, unless `replacing`
+   * names it: that visit is ended in the same transaction (the gate's "end it and start new"). */
+  startVisit: (projectId: string, date: string, attendees: string, replacing?: string) => invoke<Visit>("start_visit", { projectId, date, attendees, replacing: replacing ?? null }),
   updateVisit: (id: string, date: string, attendees: string) => invoke<Visit>("update_visit", { id, date, attendees }),
   /** Ends the visit; what is still open carries over to the next one. */
   closeVisit: (id: string) => invoke<Visit>("close_visit", { id }),

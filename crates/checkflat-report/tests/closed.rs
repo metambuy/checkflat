@@ -182,6 +182,28 @@ fn closed_observations_bring_no_images_and_a_report_of_only_closed_ones_renders(
     }
 }
 
+/// A description has no length limit. In the closed section an entry taller than a page must flow
+/// over the next page, as the open ones do (`keep` lets a block taller than KEEP_MAX break); an
+/// unbreakable block would overflow the page and be clipped.
+#[test]
+fn a_closed_description_longer_than_a_page_flows_over_the_next_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let w = world(data);
+    for key in ["n1", "a3", "a4"] {
+        observations::resolve(&w.conn, &w.ids[key]).unwrap();
+    }
+    let long: Vec<String> = (1..=150).map(|i| format!("Linha {i:03} da descrição longa.")).collect();
+    observations::update_observation(&w.conn, data, &w.ids["a1"], &long.join("\n"), &[], &[], &[]).unwrap();
+    let pdf = render(&prepare(data, collect_in(&w, data, Lang::Pt, None)).unwrap()).unwrap().pdf;
+    let pages = text_of(&pdf);
+    let first = pages.iter().position(|p| p.contains("Linha 001")).expect("the description starts somewhere");
+    let last = pages.iter().position(|p| p.contains("Linha 150")).expect("and ends somewhere");
+    assert!(last >= first + 2, "150 lines span at least three pages, got pages {first}..{last} of {}", pages.len());
+    // The entries after it are still printed, on the pages after.
+    assert!(pages[last..].concat().contains("LAM-B-01"), "{:?}", &pages[last..]);
+}
+
 #[test]
 fn a_selection_applies_to_the_closed_section_and_a_closed_only_fraction_freezes() {
     let dir = tempfile::tempdir().unwrap();

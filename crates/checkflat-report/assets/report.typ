@@ -204,7 +204,8 @@
     #set block(spacing: 0pt)
     #for (k, c) in data.closed.enumerate() [
       #if k > 0 { v(5mm) }
-      #block(width: 100%, breakable: false)[
+      // Kept on one page unless taller than KEEP_MAX: a long description may run over a page.
+      #keep[
         #rule
         #v(3mm)
         #grid(

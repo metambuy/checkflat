@@ -114,7 +114,7 @@
           <button type="button" class="chip" class:on={selected.has(f.code)} aria-pressed={selected.has(f.code)} disabled={generating} onclick={() => (selected = toggle(summary, selected, f.code))}>{chipLabel(f.code)}</button>
         {/each}
       </div>
-      <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : closed > 0 ? t("observations.open_closed", { open: count, closed }) : countLabel(count)}</p>
+      <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : closed > 0 ? t(closed === 1 ? "observations.open_closed_one" : "observations.open_closed", { open: count, closed }) : countLabel(count)}</p>
     </div>
   {/if}
   <div class="row controls">

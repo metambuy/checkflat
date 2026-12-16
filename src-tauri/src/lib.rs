@@ -101,7 +101,6 @@ macro_rules! handler {
             commands::observations::resolve_observation,
             commands::observations::reopen_observation,
             commands::visits::get_visit_status,
-            commands::visits::list_visits,
             commands::visits::start_visit,
             commands::visits::update_visit,
             commands::visits::close_visit,

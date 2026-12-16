@@ -234,11 +234,11 @@
   "observations.resolved_in": "Resolved in Visit {number}",
   "observations.resolved": "Resolved",
   "observations.open_closed": "{open} open · {closed} closed",
-  "observations.closed_only": "{closed} closed",
+  "observations.open_closed_one": "{open} open · {closed} closed",
   "report.visit": "Visit {number}",
   "error.no_open_visit": "No visit is in progress. Start a visit first.",
   "error.visit_open": "This project already has a visit in progress. End it before starting another.",
-  "error.visit_in_use": "This visit already has observations or photos recorded: you can end it, but not cancel it.",
+  "error.visit_in_use": "This visit already has observations, photos or a report recorded: you can end it, but not cancel it.",
   "error.reopen_other_visit": "An observation can only be reopened in the visit that resolved it. If the problem came back, record a new observation.",
   "report.item_visit": "{date} · {visit} · {fractions} · {lang} · {pages} · {size}"
 }

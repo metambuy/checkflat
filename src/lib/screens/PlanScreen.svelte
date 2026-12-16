@@ -159,8 +159,14 @@
       restoredDraft = null;
       void saver.clear();
     } else if (target.sheet === "create") {
-      setDraft({ ...noDraft, draft: { x: d.x, y: d.y } });
-      sheet = "create";
+      // Saving needs an open visit, and an update from 7b has none (migration 4 closes them all):
+      // through the gate, like "+". If the user cancels it the draft stays stored for the next start.
+      const reopen = () => {
+        setDraft({ ...noDraft, draft: { x: d.x, y: d.y } });
+        sheet = "create";
+      };
+      if (visitGate) void visitGate.run(reopen);
+      else reopen();
     } else {
       selectedId = target.selectedId;
       sheet = "edit";

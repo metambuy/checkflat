@@ -4,13 +4,15 @@
 //! "Carried over" is derived, never copied: an observation that is open and was created in an
 //! earlier visit. A closed visit cannot be reopened (a new one is started); only an open visit
 //! that nothing refers to can be discarded (one started by mistake).
+use std::path::Path;
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use time::macros::format_description;
 use time::Date;
 
 use crate::models::Visit;
-use crate::{clock, ids, CoreError, Result};
+use crate::{clock, ids, reports, CoreError, Result};
 
 /// Longest attendees text, in characters.
 pub const ATTENDEES_MAX: usize = 500;
@@ -79,11 +81,21 @@ pub fn list(conn: &Connection, project_id: &str) -> Result<Vec<Visit>> {
 /// Starts a visit: the next number, open, with its date (`yyyy-mm-dd`) and optional attendees.
 /// `visit_open` while another is open. Touches `project.updated_at` (the projects list's order).
 pub fn start(conn: &Connection, project_id: &str, date: &str, attendees: &str) -> Result<Visit> {
+    start_replacing(conn, project_id, None, date, attendees)
+}
+
+/// [`start`], ending the project's open visit `replacing` in the same transaction: if the new visit
+/// cannot be started (a bad date, a database error) the old one is still open, as it was.
+/// `replacing` that is not the project's open visit ends nothing.
+pub fn start_replacing(conn: &Connection, project_id: &str, replacing: Option<&str>, date: &str, attendees: &str) -> Result<Visit> {
     let date = check_date(date)?;
     let attendees = check_attendees(attendees)?;
     let tx = conn.unchecked_transaction()?;
     if tx.query_row("SELECT 1 FROM project WHERE id = ?1", [project_id], |_| Ok(())).optional()?.is_none() {
         return Err(CoreError::NotFound);
+    }
+    if let Some(old) = replacing {
+        tx.execute("UPDATE visit SET closed_at = ?3 WHERE id = ?1 AND project_id = ?2 AND closed_at IS NULL", params![old, project_id, clock::now_iso()])?;
     }
     if open_for(&tx, project_id)?.is_some() {
         return Err(CoreError::VisitOpen);
@@ -119,6 +131,16 @@ pub fn close(conn: &Connection, id: &str) -> Result<Visit> {
         get(conn, id)?; // NotFound for an id that does not exist
     }
     get(conn, id)
+}
+
+/// [`discard`] for the app: also `visit_in_use` when a report of the project names the visit (its
+/// cover and its history entry say "Visita N", and a new visit would take the number again).
+pub fn discard_unreported(conn: &Connection, data_dir: &Path, id: &str) -> Result<()> {
+    let visit = get(conn, id)?;
+    if reports::list(data_dir, &visit.project_id)?.iter().any(|r| r.visit.as_ref().is_some_and(|v| v.id == id)) {
+        return Err(CoreError::VisitInUse);
+    }
+    discard(conn, id)
 }
 
 /// Removes an open visit that nothing refers to (no observation created or resolved in it, no

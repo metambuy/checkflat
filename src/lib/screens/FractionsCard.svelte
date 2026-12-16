@@ -22,7 +22,7 @@
   });
 
   const countLabel = (n: number) => (n === 1 ? t("observations.count_one") : t("observations.count", { count: n }));
-  const label = (f: FractionCount) => (f.closed > 0 ? t("observations.open_closed", { open: f.count, closed: f.closed }) : countLabel(f.count));
+  const label = (f: FractionCount) => (f.closed > 0 ? t(f.closed === 1 ? "observations.open_closed_one" : "observations.open_closed", { open: f.count, closed: f.closed }) : countLabel(f.count));
 </script>
 
 {#if loaded && rows.length > 0}

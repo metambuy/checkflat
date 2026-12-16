@@ -8,7 +8,8 @@
 - **Visit date check (Martín's addition).** When the open visit is not dated today, "+" and Resolver ask "Continuar a Visita N (dd.mm) ou terminar e iniciar nova?". After "Continuar" the question is not repeated for that visit until the app is restarted.
 - **Existing projects.** Everything recorded before this update becomes **Visita 1** of its project (closed, dated the day of its first observation); no observation, photo, number or report changes. The first "+" asks to start a visit.
 - **Database migration 4**, with the usual backup of the previous database (`checkflat.db.bak-v3`) before it runs.
-- Tests: Rust 211 (was 191), frontend 188 (was 176). Emulator checks E1–E8 in D-032; P30 and Windows results pending. A super review before the merge.
+- A visit that a report names cannot be cancelled; a draft restored after the update asks for a visit first; a closed observation with a very long description flows over the pages in the report.
+- Tests: Rust 214 (was 191), frontend 188 (was 176). Emulator checks E1–E8 and the super review's fixes in D-032; P30 and Windows results pending.
 
 ## Sprint 7b: 2026-12-14 (numbering rule B, database migration 3; D-031)
 - **Numbers close up after a delete until the first report, and are fixed after it** (the client's answer of 2026-12-13). A sequence is the project when numbers run per project, otherwise each fraction and the observations without one. Until a generated report includes it, deleting an observation moves the later numbers of that sequence down by one (`LAM-A-03` becomes `LAM-A-02`) and the next new one takes the next free number. From the first report on, a deleted number is never reused, as before. Deleting a report does not change this.

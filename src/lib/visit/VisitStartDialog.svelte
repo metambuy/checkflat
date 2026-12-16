@@ -1,9 +1,11 @@
 <script lang="ts">
   // Start a visit (date and optional attendees), or edit one (D-032). With `replacing`, the visit
-  // that is still open is ended when this one starts — in that order, so Cancel changes nothing.
+  // that is still open is ended when this one starts, in one backend transaction: Cancel changes
+  // nothing, and neither does a start that fails.
   import { onMount, untrack } from "svelte";
   import { api, asAppError, type AppError, type Visit } from "../api";
   import { errorText } from "../errors";
+  import { continuedVisits } from "./gate";
   import { t } from "../i18n.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
 
@@ -47,8 +49,11 @@
       if (visit) {
         onsaved(await api.updateVisit(visit.id, date, attendees));
       } else {
-        if (replacing) await api.closeVisit(replacing.id);
-        onsaved(await api.startVisit(projectId, date, attendees));
+        const started = await api.startVisit(projectId, date, attendees, replacing?.id);
+        // A visit the user has just dated is not asked about at the next "+" even if the date is
+        // not today (a visit recorded the day after); editing a date later is another matter.
+        continuedVisits.add(started.id);
+        onsaved(started);
       }
     } catch (e) {
       error = asAppError(e);
