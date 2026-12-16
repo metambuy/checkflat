@@ -1,18 +1,53 @@
 // Observation list (M7) as pure functions: the fraction filter and its chips, the one-line
 // description, and the routes in and out of the list. Unit-tested.
-import type { ObservationsScreen, Screen } from "../routes";
+import type { ObservationsScreen, Screen, StatusFilter } from "../routes";
 
 /** The list of a project, opened from the project screen (`fromPlanId` null) or from a plan. */
-export function listRoute(projectId: string, fromPlanId: string | null = null, filter: string | null = null, scrollTop = 0): ObservationsScreen {
-  return { name: "observations", projectId, from: fromPlanId ? { planId: fromPlanId } : null, filter, scrollTop };
+export function listRoute(
+  projectId: string,
+  fromPlanId: string | null = null,
+  filter: string | null = null,
+  scrollTop = 0,
+  status: StatusFilter = "open",
+): ObservationsScreen {
+  return { name: "observations", projectId, from: fromPlanId ? { planId: fromPlanId } : null, filter, scrollTop, status };
 }
 
 /**
  * The plan screen for a tapped row: it selects and centres the row's pin, and its Back returns to
- * this list with the filter and scroll position it has now.
+ * this list with the filters and scroll position it has now.
  */
-export function planFromList(list: ObservationsScreen, row: { id: string; planId: string }, filter: string | null, scrollTop: number): Screen {
-  return { name: "plan", projectId: list.projectId, planId: row.planId, focusId: row.id, from: { ...list, filter, scrollTop } };
+export function planFromList(list: ObservationsScreen, row: { id: string; planId: string }, filter: string | null, scrollTop: number, status: StatusFilter = list.status): Screen {
+  return { name: "plan", projectId: list.projectId, planId: row.planId, focusId: row.id, from: { ...list, filter, scrollTop, status } };
+}
+
+/**
+ * The rows of one status (D-032): `open` (not resolved), `resolved`, or `new` = created in the
+ * visit `visitId` (the open one, else the latest), whether still open or already resolved there.
+ * With no visit nothing is new.
+ */
+export function statusRows<T extends { resolvedAt: string | null; createdVisitId: string | null }>(rows: T[], status: StatusFilter, visitId: string | null): T[] {
+  switch (status) {
+    case "open": return rows.filter((r) => r.resolvedAt === null);
+    case "resolved": return rows.filter((r) => r.resolvedAt !== null);
+    case "new": return visitId === null ? [] : rows.filter((r) => r.createdVisitId === visitId);
+  }
+}
+
+/** What a row offers: Resolve while open, Reopen when the open visit resolved it, nothing for one resolved earlier. */
+export type RowAction = "resolve" | "reopen" | "none";
+export function rowAction(row: { resolvedAt: string | null; resolvedVisitId: string | null }, openVisitId: string | null): RowAction {
+  if (row.resolvedAt === null) return "resolve";
+  return openVisitId !== null && row.resolvedVisitId === openVisitId ? "reopen" : "none";
+}
+
+/** The status tabs with their counts, in the order they are shown. */
+export function statusCounts(rows: { resolvedAt: string | null; createdVisitId: string | null }[], visitId: string | null): Record<StatusFilter, number> {
+  return {
+    open: statusRows(rows, "open", visitId).length,
+    resolved: statusRows(rows, "resolved", visitId).length,
+    new: statusRows(rows, "new", visitId).length,
+  };
 }
 
 /** The rows of one fraction; `null` = all; `""` = the rows without a fraction (D-030). */

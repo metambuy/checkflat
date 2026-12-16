@@ -1,7 +1,8 @@
 <script lang="ts">
   // The project screen's Fractions section (Sprint 7a, D-030): one project per building, its
-  // apartments as sub-items. Each fraction with its open observations ("Sem fração" first, only when
-  // such observations exist); a tap opens the observation list filtered to that fraction.
+  // apartments as sub-items. Each fraction with its open observations and, since Sprint 7c, its closed
+  // ones ("Sem fração" first, only when it has observations); a tap opens the observation list
+  // filtered to that fraction (to its resolved ones when it has only those).
   import { onMount } from "svelte";
   import { api, asAppError, type AppError, type FractionCount } from "../api";
   import { t } from "../i18n.svelte";
@@ -21,6 +22,7 @@
   });
 
   const countLabel = (n: number) => (n === 1 ? t("observations.count_one") : t("observations.count", { count: n }));
+  const label = (f: FractionCount) => (f.closed > 0 ? t("observations.open_closed", { open: f.count, closed: f.closed }) : countLabel(f.count));
 </script>
 
 {#if loaded && rows.length > 0}
@@ -29,9 +31,9 @@
     <ul class="list">
       {#each rows as f (f.code)}
         <li>
-          <button type="button" class="plain item" onclick={() => go(listRoute(projectId, null, f.code))}>
+          <button type="button" class="plain item" onclick={() => go(listRoute(projectId, null, f.code, 0, f.count === 0 && f.closed > 0 ? "resolved" : "open"))}>
             <strong class="code">{f.code === "" ? t("observations.no_fraction") : f.code}</strong>
-            <span class="muted">{countLabel(f.count)}</span>
+            <span class="muted">{label(f)}</span>
           </button>
         </li>
       {/each}

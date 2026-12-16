@@ -44,6 +44,9 @@
     onready?: () => void;
   } = $props();
 
+  // Resolved pins (green) are drawn first, so the open ones stay on top where they overlap (D-032).
+  const ordered = $derived([...pins.filter((p) => p.resolvedAt !== null), ...pins.filter((p) => p.resolvedAt === null)]);
+
   const DPR = window.devicePixelRatio || 1;
   const DRAG_SLOP = 6;
 
@@ -221,11 +224,12 @@
   <!-- Pins: one layer that moves with the pan (only its translate changes per frame); each pin's
        offset depends on the zoom only. Pins keep their size at every zoom. -->
   <div class="pins" style={`transform:translate(${t.x}px,${t.y}px)`}>
-    {#each pins as pin (pin.id)}
+    {#each ordered as pin (pin.id)}
       {@const s = offsetOf({ x: pin.xNorm, y: pin.yNorm })}
       <button
         data-pin={pin.id}
         class="pin"
+        class:resolved={pin.resolvedAt !== null}
         class:selected={pin.id === selectedId}
         style={`left:${s.x}px;top:${s.y}px`}
         aria-label={pin.ref}
@@ -259,6 +263,8 @@
   .num { position: absolute; left: 0; top: 6px; width: 34px; line-height: 34px; text-align: center; color: #fff; font-weight: 700; font-size: 13px; }
   /* Per-fraction markers ("PC-01") must still fit the 34 px head. */
   .num.long { font-size: 9px; letter-spacing: -0.3px; }
+  .pin.resolved .mark { background: #2e7d32; }
+  .pin.selected { z-index: 1; }
   .pin.selected .mark { background: #143c78; outline: 3px solid #ffd54f; }
   .pin.draft .mark { background: #fff; border: 2px dashed #c62828; }
   .pin.draft .num { color: #c62828; font-size: 22px; }

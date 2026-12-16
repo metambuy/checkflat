@@ -11,7 +11,7 @@
   import { devlog, SPIKES } from "../devlog";
   import { adoptRun } from "./adopt";
   import { runningJob, startJob } from "./jobs";
-  import { canGenerate, hasChoice, selectedCount, selectionArg, sync, toggle } from "./selection";
+  import { canGenerate, hasChoice, selectedClosed, selectedCount, selectionArg, sync, toggle } from "./selection";
   import ReportHistory from "./ReportHistory.svelte";
 
   let { projectId, onerror }: { projectId: string; onerror: (e: AppError) => void } = $props();
@@ -31,6 +31,7 @@
   const choice = $derived(hasChoice(summary));
   const arg = $derived(selectionArg(summary, selected));
   const count = $derived(selectedCount(summary, selected));
+  const closed = $derived(selectedClosed(summary, selected));
   const allOn = $derived(summary.length > 0 && summary.every((f) => selected.has(f.code)));
 
   async function loadHistory() {
@@ -113,7 +114,7 @@
           <button type="button" class="chip" class:on={selected.has(f.code)} aria-pressed={selected.has(f.code)} disabled={generating} onclick={() => (selected = toggle(summary, selected, f.code))}>{chipLabel(f.code)}</button>
         {/each}
       </div>
-      <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : countLabel(count)}</p>
+      <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : closed > 0 ? t("observations.open_closed", { open: count, closed }) : countLabel(count)}</p>
     </div>
   {/if}
   <div class="row controls">

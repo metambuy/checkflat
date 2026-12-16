@@ -1,20 +1,24 @@
 <script lang="ts">
-  // The observation list (M7): the project's open observations, newest first (the report's order),
-  // each with its first photo (and the shapes drawn on it), ref, fraction, plan and the first line of
-  // the description. A fraction filter narrows it; a tap opens that plan with the pin selected and
+  // The observation list (M7): the project's observations, newest first, each with its first photo
+  // (and the shapes drawn on it), ref, fraction, plan and the first line of the description. Since
+  // Sprint 7c (D-032) the status chips choose Open (the default), Resolved or New in this visit, a
+  // row has Resolve / Reopen beside it, and the fraction filter narrows any of them; a tap opens that plan with the pin selected and
   // centred (PlanScreen `focusId`). The route carries the filter and the scroll position, so Back
   // from a plan opened out of the list returns here as it was left (routes.ts, D-027). The list
   // scrolls in its own box (the shared <main> scrolls every screen) with fixed-height rows, so a
   // restored scrollTop lands on the same rows. Thumbnails are small derived files (D-027): a row
   // without one yet shows a grey placeholder and the page asks for the missing ones a few at a time,
-  // top rows first, so the list is never held up by image work.
+  // top rows first, so the list is never held up by image work; only the rows shown are asked for,
+  // so a long history of resolved observations costs nothing until it is opened.
   import { onMount, tick, untrack } from "svelte";
   import { convertFileSrc } from "@tauri-apps/api/core";
-  import { api, asAppError, type AppError, type Fraction, type ObservationRow } from "../api";
+  import { api, asAppError, type AppError, type Fraction, type ObservationRow, type VisitStatus } from "../api";
   import { t } from "../i18n.svelte";
   import { back, go } from "../nav.svelte";
-  import type { ObservationsScreen } from "../routes";
-  import { descriptionStart, filterRows, fractionChips, planFromList, thumbBatches, withThumbs } from "../list/rows";
+  import type { ObservationsScreen, StatusFilter } from "../routes";
+  import { descriptionStart, filterRows, fractionChips, planFromList, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "../list/rows";
+  import Icon from "../components/Icon.svelte";
+  import VisitGate from "../visit/VisitGate.svelte";
   import ShapesOverlay from "../annotate/ShapesOverlay.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
   import { devlog } from "../devlog";
@@ -24,6 +28,10 @@
   let rows = $state<ObservationRow[]>([]);
   let fractions = $state<Fraction[]>([]);
   let filter = $state<string | null>(untrack(() => route.filter));
+  let status = $state<StatusFilter>(untrack(() => route.status));
+  let vstatus = $state<VisitStatus | null>(null);
+  let visitGate = $state<VisitGate | null>(null);
+  let busyId = $state<string | null>(null);
   let loaded = $state(false);
   let error = $state<AppError | null>(null);
   let scroller = $state<HTMLDivElement | null>(null);
@@ -31,20 +39,23 @@
   let sizes = $state<Record<string, { w: number; h: number }>>({});
 
   const chips = $derived(fractionChips(fractions.map((f) => f.code), rows));
-  const shown = $derived(filterRows(rows, filter));
+  /** The open visit's id (what Reopen needs) and the visit "new" means: the open one, else the latest. */
+  const openVisitId = $derived(vstatus?.visit && vstatus.visit.closedAt === null ? vstatus.visit.id : null);
+  const currentVisitId = $derived(vstatus?.visit?.id ?? null);
+  const counts = $derived(statusCounts(rows, currentVisitId));
+  const shown = $derived(filterRows(statusRows(rows, status, currentVisitId), filter));
 
   onMount(() => {
     const opened = performance.now();
     (async () => {
       try {
-        [rows, fractions] = await Promise.all([api.listObservations(route.projectId), api.listFractions(route.projectId)]);
+        [rows, fractions, vstatus] = await Promise.all([api.listObservations(route.projectId), api.listFractions(route.projectId), api.getVisitStatus(route.projectId)]);
         // A remembered filter whose fraction is gone would show nothing and no chip to leave it.
         if (filter !== null && !chips.includes(filter)) filter = null;
         loaded = true;
         await tick();
         if (scroller) scroller.scrollTop = route.scrollTop;
         devlog(`list: ${rows.length} rows shown ${(performance.now() - opened).toFixed(0)} ms after opening, ${rows.filter((r) => r.thumbPath !== null).length} with a thumbnail`);
-        void fillThumbnails();
       } catch (e) {
         error = asAppError(e);
         loaded = true;
@@ -61,12 +72,26 @@
   });
 
   let alive = true;
+  // Thumbnails of the rows shown, again whenever the status or the fraction changes. Runs are
+  // chained, so two never ask for the same photo at once, and a run that is no longer the latest
+  // stops after its batch.
+  let latest = 0;
+  let chain: Promise<void> = Promise.resolve();
+  $effect(() => {
+    if (!loaded) return;
+    void status;
+    void filter;
+    untrack(() => {
+      const mine = ++latest;
+      chain = chain.then(() => fillThumbnails(mine));
+    });
+  });
   /** One batch at a time: each result fills its rows in; a failed batch leaves its placeholders. */
-  async function fillThumbnails() {
+  async function fillThumbnails(mine: number) {
     const t0 = performance.now();
     let made = 0;
-    for (const batch of thumbBatches(rows)) {
-      if (!alive) return;
+    for (const batch of thumbBatches(shown)) {
+      if (!alive || mine !== latest) return;
       try {
         const ready = await api.ensureThumbnails(route.projectId, batch);
         if (!alive) return;
@@ -86,8 +111,41 @@
 
   /** Open the row's plan on its pin; Back returns here with this filter and scroll position. */
   function open(row: ObservationRow) {
-    go(planFromList(route, row, filter, scroller?.scrollTop ?? 0));
+    go(planFromList(route, row, filter, scroller?.scrollTop ?? 0, status));
   }
+
+  /** The visit that is open now (after the gate may have started one), for the numbers the rows show. */
+  async function refreshVisit() {
+    try {
+      vstatus = await api.getVisitStatus(route.projectId);
+    } catch (e) {
+      error = asAppError(e);
+    }
+  }
+
+  /** Resolve / Reopen: the saved observation's state goes into the row; the row then leaves or enters the shown set by itself. */
+  async function toggleRow(row: ObservationRow, action: "resolve" | "reopen") {
+    if (busyId !== null) return;
+    busyId = row.id;
+    try {
+      const saved = await (action === "resolve" ? api.resolveObservation(row.id) : api.reopenObservation(row.id));
+      await refreshVisit();
+      const number = saved.resolvedVisitId !== null && saved.resolvedVisitId === vstatus?.visit?.id ? vstatus.visit.number : null;
+      rows = rows.map((r) => (r.id === row.id ? { ...r, resolvedVisitId: saved.resolvedVisitId, resolvedAt: saved.resolvedAt, resolvedVisitNumber: number, updatedAt: saved.updatedAt } : r));
+    } catch (e) {
+      error = asAppError(e);
+      await refreshVisit();
+    } finally {
+      busyId = null;
+    }
+  }
+  function rowTapped(row: ObservationRow, action: "resolve" | "reopen") {
+    if (action === "resolve") void visitGate?.run(() => toggleRow(row, "resolve"));
+    else void toggleRow(row, "reopen");
+  }
+
+  const statusLabel = (s: StatusFilter) => t(`observations.status_${s}`);
+  const emptyText = $derived(status === "open" && filter === null ? t("observations.empty") : status === "resolved" && filter === null ? t("observations.empty_resolved") : status === "new" && filter === null ? t("observations.empty_new") : t("observations.filter_empty"));
 </script>
 
 <div class="list-screen">
@@ -98,6 +156,15 @@
   </div>
   <ErrorBanner {error} ondismiss={() => (error = null)} />
 
+  {#if loaded && rows.length > 0}
+    <div class="chips" role="group" aria-label={t("observations.status")}>
+      {#each ["open", "resolved", "new"] as const as s (s)}
+        {#if s !== "new" || currentVisitId !== null}
+          <button type="button" class="chip" class:on={status === s} aria-pressed={status === s} onclick={() => (status = s)}>{statusLabel(s)} ({counts[s]})</button>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   {#if chips.length > 0}
     <div class="chips" role="group" aria-label={t("observations.fractions")}>
       <button type="button" class="chip" class:on={filter === null} aria-pressed={filter === null} onclick={() => (filter = null)}>{t("observations.all")}</button>
@@ -113,11 +180,12 @@
     {:else if rows.length === 0}
       <p class="muted pad">{t("observations.empty")}</p>
     {:else if shown.length === 0}
-      <p class="muted pad">{t("observations.filter_empty")}</p>
+      <p class="muted pad">{emptyText}</p>
     {:else}
       <ul class="rows">
         {#each shown as row (row.id)}
-          <li>
+          {@const action = rowAction(row, openVisitId)}
+          <li class:done={row.resolvedAt !== null}>
             <button type="button" class="row" onclick={() => open(row)}>
               <span class="thumb">
                 {#if row.thumbPath}
@@ -130,16 +198,20 @@
                 {/if}
               </span>
               <span class="text">
-                <span class="head"><strong class="ref">{row.ref}</strong>{#if row.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}</span>
-                <span class="plan">{row.planTitle}</span>
+                <span class="head"><strong class="ref">{row.ref}</strong>{#if row.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}{#if row.resolvedAt !== null}<span class="resolved">{t("observations.resolved")}</span>{/if}</span>
+                <span class="plan">{row.planTitle}{#if row.resolvedAt !== null && row.resolvedVisitNumber !== null} · {t("observations.resolved_in", { number: row.resolvedVisitNumber })}{/if}</span>
                 <span class="desc">{descriptionStart(row.description)}</span>
               </span>
             </button>
+            {#if action !== "none"}
+              <button type="button" class="icon act" disabled={busyId !== null} onclick={() => rowTapped(row, action)} aria-label={`${action === "resolve" ? t("observations.resolve") : t("observations.reopen")} ${row.ref}`} title={action === "resolve" ? t("observations.resolve") : t("observations.reopen")}><Icon name={action === "resolve" ? "check" : "undo"} /></button>
+            {/if}
           </li>
         {/each}
       </ul>
     {/if}
   </div>
+  <VisitGate bind:this={visitGate} projectId={route.projectId} onerror={(e) => (error = e)} onchanged={() => void refreshVisit()} />
 </div>
 
 <style>
@@ -154,9 +226,11 @@
   .scroller { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
   .pad { padding: 0 16px; }
   .rows { list-style: none; margin: 0; padding: 0; }
-  .rows li { border-bottom: 1px solid #e3e3e3; background: #fff; }
+  .rows li { display: flex; align-items: center; border-bottom: 1px solid #e3e3e3; background: #fff; }
+  .rows li.done { background: #f7faf7; }
+  .act { margin-right: 8px; }
   /* Fixed height: the restored scroll position must land on the same rows whatever has loaded. */
-  .row { display: flex; align-items: center; gap: 0.75rem; width: 100%; height: 76px; padding: 0 12px; border: none; border-radius: 0; background: none; text-align: left; }
+  .row { display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 0; height: 76px; padding: 0 12px; border: none; border-radius: 0; background: none; text-align: left; }
   .row:active { background: #e6e6e6; }
   .thumb { position: relative; flex: none; width: 56px; height: 56px; border-radius: 6px; overflow: hidden; background: #e8e8e8; border: 1px solid #ccc; }
   .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -165,6 +239,7 @@
   .head { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
   .ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .head .prov { flex: none; margin-left: 0; }
+  .resolved { flex: none; font-size: 11px; padding: 0 7px; border-radius: 10px; background: #e3f1e4; color: #1b5e20; }
   .frac { flex: none; font-size: 11px; padding: 0 7px; border-radius: 10px; background: #e3ebf7; color: #143c78; }
   .plan { color: #666; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

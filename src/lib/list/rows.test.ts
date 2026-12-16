@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { descriptionStart, filterRows, fractionChips, listRoute, planFromList, thumbBatches, withThumbs } from "./rows.ts";
+import { descriptionStart, filterRows, fractionChips, listRoute, planFromList, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "./rows.ts";
 
 const rows = [
   { id: "1", fraction: "A" },
@@ -41,8 +41,8 @@ test("description start: one line, whitespace collapsed, cut with an ellipsis", 
 });
 
 test("the routes in and out of the list", () => {
-  assert.deepEqual(listRoute("p"), { name: "observations", projectId: "p", from: null, filter: null, scrollTop: 0 });
-  assert.deepEqual(listRoute("p", "pl", "A", 12), { name: "observations", projectId: "p", from: { planId: "pl" }, filter: "A", scrollTop: 12 });
+  assert.deepEqual(listRoute("p"), { name: "observations", projectId: "p", from: null, filter: null, scrollTop: 0, status: "open" });
+  assert.deepEqual(listRoute("p", "pl", "A", 12), { name: "observations", projectId: "p", from: { planId: "pl" }, filter: "A", scrollTop: 12, status: "open" });
   const plan = planFromList(listRoute("p"), { id: "o", planId: "pl" }, "A", 5);
   assert.equal(plan.name, "plan");
   if (plan.name === "plan") {
@@ -77,4 +77,58 @@ test("arrived thumbnails go to their rows; the others, and rows without a photo,
   assert.equal(next[0], rows[0], "an untouched row is the same object");
   assert.equal(withThumbs(rows, []), rows, "nothing arrived: the same array, no re-render");
   assert.deepEqual(rows[2], thumbRow("3", "p3", null), "the input is not modified");
+});
+
+// ---- Sprint 7c (D-032): status filters, the row's action ----
+
+const obs = (id: string, created: string | null, resolvedAt: string | null, resolvedVisit: string | null = null) => ({ id, createdVisitId: created, resolvedAt, resolvedVisitId: resolvedVisit });
+const all = [
+  obs("a", "v1", null), // open since visit 1
+  obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), // resolved in visit 2
+  obs("c", "v2", null), // new in visit 2
+  obs("d", "v2", "2026-12-10T11:00:00.000Z", "v2"), // new and resolved in visit 2
+  obs("e", null, null), // no visit recorded
+];
+
+test("the status chips: open, resolved, and new in this visit (whether still open or resolved there)", () => {
+  assert.deepEqual(statusRows(all, "open", "v2").map((r) => r.id), ["a", "c", "e"]);
+  assert.deepEqual(statusRows(all, "resolved", "v2").map((r) => r.id), ["b", "d"]);
+  assert.deepEqual(statusRows(all, "new", "v2").map((r) => r.id), ["c", "d"]);
+  assert.deepEqual(statusRows(all, "new", "v1").map((r) => r.id), ["a", "b"], "another visit's news");
+  assert.deepEqual(statusRows(all, "new", null), [], "without a visit nothing is new");
+  assert.deepEqual(statusRows([], "open", "v2"), []);
+});
+
+test("the counts on the chips follow the same rules", () => {
+  assert.deepEqual(statusCounts(all, "v2"), { open: 3, resolved: 2, new: 2 });
+  assert.deepEqual(statusCounts(all, null), { open: 3, resolved: 2, new: 0 });
+});
+
+test("the status and the fraction filters combine", () => {
+  const rows = [
+    { ...obs("1", "v2", null), fraction: "A" },
+    { ...obs("2", "v2", "2026-12-10T10:00:00.000Z", "v2"), fraction: "A" },
+    { ...obs("3", "v2", null), fraction: "B" },
+  ];
+  assert.deepEqual(filterRows(statusRows(rows, "open", "v2"), "A").map((r) => r.id), ["1"]);
+  assert.deepEqual(filterRows(statusRows(rows, "resolved", "v2"), "A").map((r) => r.id), ["2"]);
+  assert.deepEqual(filterRows(statusRows(rows, "resolved", "v2"), "B"), []);
+});
+
+test("Resolve while open; Reopen only for what the open visit resolved; nothing for an earlier visit's", () => {
+  assert.equal(rowAction(obs("a", "v1", null), "v2"), "resolve");
+  assert.equal(rowAction(obs("a", "v1", null), null), "resolve", "the gate then starts a visit");
+  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), "v2"), "reopen");
+  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), "v3"), "none", "resolved in an earlier visit: a problem that comes back is a new observation");
+  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), null), "none", "no open visit: nothing to reopen in");
+});
+
+test("the list route remembers the status through a plan and back", () => {
+  const list = listRoute("p", null, "A", 0, "resolved");
+  assert.equal(list.status, "resolved");
+  const plan = planFromList(list, { id: "o", planId: "pl" }, "A", 90, "resolved");
+  assert.equal(plan.name === "plan" && plan.from?.status, "resolved");
+  assert.equal(listRoute("p").status, "open", "open is the default");
+  const kept = planFromList(list, { id: "o", planId: "pl" }, null, 0);
+  assert.equal(kept.name === "plan" && kept.from?.status, "resolved", "the status the list was opened with stays when none is given");
 });

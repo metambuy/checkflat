@@ -69,7 +69,8 @@
 
   const pagesLabel = (n: number) => (n === 1 ? t("report.pages_one") : t("report.pages", { count: n }));
   const describe = (r: ReportInfo) =>
-    t("report.item", {
+    t(r.visit ? "report.item_visit" : "report.item", {
+      visit: r.visit ? t("report.visit", { number: r.visit.number }) : "",
       date: formatDateTime(new Date(r.createdAt)),
       fractions: fractionsLabel(r.fractions, t("report.fractions_all"), t("report.no_fraction")),
       lang: t(r.lang === "pt" ? "lang.pt" : "lang.en"),

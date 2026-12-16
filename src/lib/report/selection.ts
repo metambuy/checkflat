@@ -58,3 +58,8 @@ export function canGenerate(summary: FractionCount[], selected: ReadonlySet<stri
 export function selectedCount(summary: FractionCount[], selected: ReadonlySet<string>): number {
   return summary.filter((f) => selected.has(f.code)).reduce((n, f) => n + f.count, 0);
 }
+
+/** The closed observations the selection covers (their own section of the report, D-032). */
+export function selectedClosed(summary: FractionCount[], selected: ReadonlySet<string>): number {
+  return summary.filter((f) => selected.has(f.code)).reduce((n, f) => n + f.closed, 0);
+}

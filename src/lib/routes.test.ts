@@ -27,11 +27,11 @@ test("plan A → list → plan B → Back → list (filter and scroll kept) → 
     projectId: "p",
     planId: "plan-b",
     focusId: "obs-b",
-    from: { name: "observations", projectId: "p", from: { planId: "plan-a" }, filter: "B", scrollTop: 420 },
+    from: { name: "observations", projectId: "p", from: { planId: "plan-a" }, filter: "B", scrollTop: 420, status: "open" },
   });
 
   const backToList = parent(planB)!;
-  assert.deepEqual(backToList, { name: "observations", projectId: "p", from: { planId: "plan-a" }, filter: "B", scrollTop: 420 });
+  assert.deepEqual(backToList, { name: "observations", projectId: "p", from: { planId: "plan-a" }, filter: "B", scrollTop: 420, status: "open" });
 
   const backToA = parent(backToList)!;
   assert.deepEqual(backToA, { name: "plan", projectId: "p", planId: "plan-a" }, "plan A again, without the focus or the recovered draft");
