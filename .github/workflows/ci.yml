@@ -85,6 +85,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # Gradle's dependencies and the wrapper's distribution, so a Maven Central 429 does not fail the build
+      # (D-005). Cargo.lock is in the key because Tauri's Android modules, with their own Maven dependencies,
+      # come from the crates. On a key change the newest older cache is restored and only the difference
+      # is downloaded. Saved only when the job succeeds.
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle.properties', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'src-tauri/plugins/*/android/*.gradle*', 'Cargo.lock') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018"
