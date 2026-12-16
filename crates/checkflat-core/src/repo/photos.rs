@@ -56,7 +56,8 @@ pub fn first_for_project(conn: &Connection, project_id: &str) -> Result<HashMap<
 pub type Moved = Vec<(PathBuf, PathBuf)>;
 
 /// Move each staged photo into `projects/<project_id>/photos/` and insert its row (with its
-/// annotation, validated here). Must run inside the transaction that saves the observation. On
+/// annotation, validated here); each row records `visit_id`, the visit the photo was taken in
+/// (D-032). Must run inside the transaction that saves the observation. On
 /// error every file already moved goes back to staging; if the caller's commit fails afterwards it
 /// must call [`revert`] with the result.
 pub fn attach(
@@ -66,6 +67,7 @@ pub fn attach(
     observation_id: &str,
     photos: &[PhotoInput],
     now: &str,
+    visit_id: Option<&str>,
 ) -> Result<Moved> {
     let mut moved: Moved = Vec::new();
     let result = (|| -> Result<()> {
@@ -83,8 +85,8 @@ pub fn attach(
             moved.push((dest, staged));
             let taken_at = clock::parse_iso(&p.taken_at).map(clock::format_iso).unwrap_or_else(|| now.to_string());
             tx.execute(
-                "INSERT INTO photo(id, observation_id, file_path, taken_at, annotation_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, observation_id, rel.as_str(), taken_at, annotation_json, now],
+                "INSERT INTO photo(id, observation_id, visit_id, file_path, taken_at, annotation_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, observation_id, visit_id, rel.as_str(), taken_at, annotation_json, now],
             )?;
         }
         Ok(())

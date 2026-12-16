@@ -174,12 +174,53 @@ INSERT OR IGNORE INTO sequence_freeze (project_id, seq_key, frozen_at, source)
   WHERE p.seq_scope = 'fraction' AND f.next_seq > 1;
 "#;
 
+/// Migration 4 (Sprint 7c, D-032): visits. v1 already has `visit`, `observation.created_visit_id`,
+/// `resolved_visit_id`, `resolved_at` and `photo.visit_id`, none of them written before this
+/// sprint. `visit` gains `number` (the "Visita 2" a printed report names, fixed per project) and
+/// `closed_at`; a partial unique index allows one open visit per project.
+///
+/// Existing data gets an implicit **Visita 1**: for each project that has observations with no
+/// visit, one visit dated the UTC day of the first of them (`date('now')` when its time cannot be
+/// read), and only the NULLs are filled (`created_visit_id` of those observations, `visit_id` of
+/// their photos): no row is deleted, no value that is set is overwritten and `updated_at` is not
+/// touched. Every visit is then numbered per project by `(created_at, id)` and **closed**, so the
+/// next "+" asks to start a visit instead of recording the next trip in Visita 1.
+///
+/// Additive (no rebuild, so no `foreign_key_check()`, as in migration 3). The temp table is
+/// dropped before the end; the whole migration is one transaction, so a failure leaves v3.
+pub const SQL_V4: &str = r#"
+ALTER TABLE visit ADD COLUMN number INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE visit ADD COLUMN closed_at TEXT;
+
+CREATE TEMP TABLE v4_first AS
+  SELECT project_id,
+         lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-'
+           || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))) AS visit_id,
+         min(created_at) AS first_at
+  FROM observation WHERE created_visit_id IS NULL GROUP BY project_id;
+INSERT INTO visit (id, project_id, date, attendees, notes, report_lang, created_at, number, closed_at)
+  SELECT visit_id, project_id, COALESCE(date(first_at), date('now')), '', '', 'en', first_at, 0, NULL FROM v4_first;
+UPDATE observation SET created_visit_id = (SELECT f.visit_id FROM v4_first f WHERE f.project_id = observation.project_id)
+  WHERE created_visit_id IS NULL;
+UPDATE photo SET visit_id = (SELECT o.created_visit_id FROM observation o WHERE o.id = photo.observation_id)
+  WHERE visit_id IS NULL
+    AND observation_id IN (SELECT o.id FROM observation o WHERE o.created_visit_id IN (SELECT visit_id FROM v4_first));
+DROP TABLE v4_first;
+
+UPDATE visit SET number = (
+  SELECT count(*) FROM visit v WHERE v.project_id = visit.project_id
+    AND (v.created_at < visit.created_at OR (v.created_at = visit.created_at AND v.id <= visit.id)));
+UPDATE visit SET closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+CREATE UNIQUE INDEX idx_visit_number ON visit(project_id, number);
+CREATE UNIQUE INDEX idx_visit_one_open ON visit(project_id) WHERE closed_at IS NULL;
+"#;
+
 /// The production migration list. Append, never edit, released entries.
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SQL_V1), M::up(SQL_V2).foreign_key_check(), M::up(SQL_V3)])
+    Migrations::new(vec![M::up(SQL_V1), M::up(SQL_V2).foreign_key_check(), M::up(SQL_V3), M::up(SQL_V4)])
 }
 
-pub const LATEST_VERSION: usize = 3;
+pub const LATEST_VERSION: usize = 4;
 
 /// Current `user_version` of the connection (0 for a fresh database).
 pub fn current_version(conn: &Connection) -> Result<usize> {

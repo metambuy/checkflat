@@ -1,7 +1,7 @@
 mod common;
 
 use checkflat_core::refs::Scope;
-use checkflat_core::repo::{fractions, observations, projects, sequences};
+use checkflat_core::repo::{fractions, observations, projects, sequences, visits};
 use checkflat_core::{db, migrations, CoreError};
 use rusqlite::Connection;
 use rusqlite_migration::{Migrations, M};
@@ -150,7 +150,7 @@ fn v1_database_with_pins_migrates_to_latest_keeping_every_row() {
     let opened = db::open(&path).unwrap();
     assert!(!opened.freshly_created);
     let conn = opened.conn;
-    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(migrations::current_version(&conn).unwrap(), migrations::LATEST_VERSION);
     assert!(migrations::is_latest(&conn).unwrap());
     let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1, "foreign keys back on after the rebuild");
@@ -181,12 +181,14 @@ fn v1_database_with_pins_migrates_to_latest_keeping_every_row() {
     assert_eq!((pins[0].description.as_str(), pins[0].created_visit_id.as_deref(), pins[0].x_norm), ("one", Some("v1"), 0.1));
     let seq_keys: Vec<String> = conn.prepare("SELECT seq_key FROM observation").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
     assert!(seq_keys.iter().all(|k| k.is_empty()));
-    for (table, n) in [("plan", 1), ("visit", 1), ("photo", 1), ("setting", 1), ("fraction", 0)] {
+    // Migration 4 (D-032): the old visit stays, and the two pins that had none get a Visita (the old
+    // one's created_at is 't', as the pins' are: ties are broken by id, and "v1" sorts after a hex id).
+    for (table, n) in [("plan", 1), ("visit", 2), ("photo", 1), ("setting", 1), ("fraction", 0)] {
         let c: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
         assert_eq!(c, n, "{table}");
     }
     // Numbering continues from the old counter, never from the gap.
-    let next = observations::create_observation(&conn, dir.path(), "pl1", 0.5, 0.5, "", "", &[common::staged_photo(dir.path())]).unwrap();
+    let next = common::create_observation(&conn, dir.path(), "pl1", 0.5, 0.5, "", "", &[common::staged_photo(dir.path())]).unwrap();
     assert_eq!((next.seq, next.display_ref.as_str()), (5, "05"));
     // The FKs survived the rebuild: deleting the project cascades through everything.
     projects::delete(&conn, dir.path(), "p1").unwrap();
@@ -300,7 +302,7 @@ fn v2_database_migrates_to_v3_freezing_every_numbered_sequence() {
     let opened = db::open(&path).unwrap();
     assert!(!opened.freshly_created);
     let conn = opened.conn;
-    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(migrations::current_version(&conn).unwrap(), migrations::LATEST_VERSION);
     assert!(migrations::is_latest(&conn).unwrap());
     let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
     assert_eq!(ok, "ok");
@@ -342,7 +344,7 @@ fn v2_database_migrates_to_v3_freezing_every_numbered_sequence() {
     assert_eq!(projects::get(&conn, "pp").unwrap().next_seq, 5);
     // The never-numbered project numbers provisionally from 1.
     common::insert_plan(&conn, "le", "pe");
-    let first = observations::create_observation(&conn, dir.path(), "le", 0.5, 0.5, "X", "", &[common::staged_photo(dir.path())]).unwrap();
+    let first = common::create_observation(&conn, dir.path(), "le", 0.5, 0.5, "X", "", &[common::staged_photo(dir.path())]).unwrap();
     assert_eq!((first.display_ref.as_str(), first.provisional), ("X-01", true));
 }
 
@@ -434,7 +436,7 @@ fn failed_v2_to_v3_leaves_the_db_at_v2_with_all_rows() {
 
     // The file is still a good v2: the real migration then works.
     let conn = db::open(&path).unwrap().conn;
-    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(migrations::current_version(&conn).unwrap(), migrations::LATEST_VERSION);
     assert_eq!(sequences::frozen_keys(&conn, "pf").unwrap(), ["", "A", "B", "C", "D"]);
 }
 
@@ -460,7 +462,7 @@ fn a_dangling_v2_row_does_not_stop_startup() {
     assert!(!opened.freshly_created);
     let conn = opened.conn;
     checkflat_core::paths::sweep_orphans(&conn, dir.path(), opened.freshly_created).unwrap();
-    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+    assert_eq!(migrations::current_version(&conn).unwrap(), migrations::LATEST_VERSION);
     assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     let dangling: usize = conn.prepare("PRAGMA foreign_key_check").unwrap().query_map([], |_| Ok(())).unwrap().count();
     assert_eq!(dangling, 2, "kept as they were, not repaired or deleted");
@@ -473,7 +475,7 @@ fn a_dangling_v2_row_does_not_stop_startup() {
     want.sort();
     assert_eq!(got, want);
     assert_eq!(observations::list_open_for_project(&conn, "pf").unwrap().len(), 7);
-    let new = observations::create_observation(&conn, dir.path(), "lf", 0.5, 0.5, "B", "", &[common::staged_photo(dir.path())]).unwrap();
+    let new = common::create_observation(&conn, dir.path(), "lf", 0.5, 0.5, "B", "", &[common::staged_photo(dir.path())]).unwrap();
     assert_eq!(new.display_ref, "LAM-B-02");
 }
 
@@ -510,4 +512,286 @@ fn freeze_key_has_the_collation_of_the_sequence_unique() {
     };
     assert_eq!(collation_of_seq_key("observation"), "NOCASE");
     assert_eq!(collation_of_seq_key("sequence_freeze"), "NOCASE");
+}
+
+// ---- Migration 4 (Sprint 7c, D-032): visits ----
+
+/// A v3 database as Sprint 7b ships it (written through `apply_with` with migrations 1–3, so it is a
+/// real v3 file), with data that looks like the client's:
+/// - `pp` "Edifício Alvalade, Bloco A": numbers per project 1, 2, 4, 5 (3 deleted), counter 6, times
+///   around midnight and the DST change; a visit `vx` that already exists, with the observation and
+///   the photo that carry it, and a photo with no visit on an observation that has one;
+/// - `pf` "Torre Poente": numbers per fraction, A 1–2 (frozen by a report) and B 1 (frozen by the
+///   migration), the blank fraction 1, an annotated photo;
+/// - `pe` "Obra vazia": no observation, only a fraction in the list;
+/// - `pd`: observations whose fraction code the list lacks (an import).
+fn write_v3_db(path: &Path) {
+    let mut conn = Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").unwrap();
+    let v3 = Migrations::new(vec![M::up(migrations::SQL_V1), M::up(migrations::SQL_V2).foreign_key_check(), M::up(migrations::SQL_V3)]);
+    migrations::apply_with(&mut conn, Some(path), &v3).unwrap();
+    conn.execute_batch(
+        "INSERT INTO project(id, name, address, code, seq_scope, next_seq, created_at, updated_at) VALUES
+           ('0193f0c2-0000-7000-8000-000000000001', 'Edifício Alvalade, Bloco A', 'Rua Padre Américo 12, Lisboa', 'ALV', 'project', 6, '2026-10-20T08:00:00.000Z', '2026-12-10T23:30:00.000Z'),
+           ('0193f0c2-0000-7000-8000-000000000002', 'Torre Poente', '', 'TP', 'fraction', 1, '2026-11-02T08:00:00.000Z', '2026-12-01T10:00:00.000Z'),
+           ('0193f0c2-0000-7000-8000-000000000003', 'Obra vazia', '', '', 'fraction', 1, '2026-11-20T08:00:00.000Z', '2026-11-20T08:00:00.000Z'),
+           ('0193f0c2-0000-7000-8000-000000000004', 'Importado', '', 'IMP', 'fraction', 1, '2026-12-01T08:00:00.000Z', '2026-12-01T08:00:00.000Z');
+         INSERT INTO fraction(id, project_id, code, next_seq, created_at) VALUES
+           ('f-a', '0193f0c2-0000-7000-8000-000000000002', 'A', 3, '2026-11-02T08:00:00.000Z'),
+           ('f-b', '0193f0c2-0000-7000-8000-000000000002', 'B', 2, '2026-11-02T08:00:00.000Z'),
+           ('f-x', '0193f0c2-0000-7000-8000-000000000003', '2E', 1, '2026-11-20T08:00:00.000Z');
+         INSERT INTO plan(id, project_id, file_path, title, width_pt, height_pt, created_at) VALUES
+           ('pl-pp', '0193f0c2-0000-7000-8000-000000000001', 'projects/0193f0c2-0000-7000-8000-000000000001/plans/pl-pp.pdf', 'Piso 0', 2384, 1684, '2026-10-20T08:05:00.000Z'),
+           ('pl-pf', '0193f0c2-0000-7000-8000-000000000002', 'projects/0193f0c2-0000-7000-8000-000000000002/plans/pl-pf.pdf', 'Piso 3 — fração A', 2384, 1684, '2026-11-02T08:05:00.000Z'),
+           ('pl-pd', '0193f0c2-0000-7000-8000-000000000004', 'projects/0193f0c2-0000-7000-8000-000000000004/plans/pl-pd.pdf', 'Cave', 842, 595, '2026-12-01T08:05:00.000Z');
+         INSERT INTO visit(id, project_id, date, attendees, created_at) VALUES
+           ('vx', '0193f0c2-0000-7000-8000-000000000001', '2026-10-01', 'Eng. Silva', '2026-10-01T08:00:00.000Z');
+         INSERT INTO observation(id, project_id, plan_id, fraction, seq, seq_key, x_norm, y_norm, description, created_visit_id, created_at, updated_at) VALUES
+           ('o-pp1', '0193f0c2-0000-7000-8000-000000000001', 'pl-pp', '', 1, '', 0.12, 0.30, 'Fissura horizontal na parede da sala, junto ao rodapé.', NULL, '2026-10-24T23:50:00.000Z', '2026-10-24T23:50:00.000Z'),
+           ('o-pp2', '0193f0c2-0000-7000-8000-000000000001', 'pl-pp', 'A', 2, '', 0.40, 0.55, 'Tomada da cozinha sem tampa.', 'vx', '2026-10-25T00:30:00.000Z', '2026-10-25T00:30:00.000Z'),
+           ('o-pp4', '0193f0c2-0000-7000-8000-000000000001', 'pl-pp', '', 4, '', 0.80, 0.10, 'Humidade no teto da casa de banho.', NULL, '2026-11-02T09:15:00.000Z', '2026-11-02T09:15:00.000Z'),
+           ('o-pp5', '0193f0c2-0000-7000-8000-000000000001', 'pl-pp', 'B', 5, '', 0.01, 0.99, '', NULL, '2026-12-10T23:30:00.000Z', '2026-12-10T23:30:00.000Z'),
+           ('o-pfa1', '0193f0c2-0000-7000-8000-000000000002', 'pl-pf', 'A', 1, 'A', 0.20, 0.20, 'Porta do quarto com folga.', NULL, '2026-11-03T10:00:00.000Z', '2026-11-03T10:00:00.000Z'),
+           ('o-pfa2', '0193f0c2-0000-7000-8000-000000000002', 'pl-pf', 'A', 2, 'A', 0.25, 0.60, 'Pintura por refazer.', NULL, '2026-11-03T10:20:00.000Z', '2026-11-03T10:20:00.000Z'),
+           ('o-pfb1', '0193f0c2-0000-7000-8000-000000000002', 'pl-pf', 'B', 1, 'B', 0.70, 0.40, 'Caixilharia a desnivelar.', NULL, '2026-11-04T09:00:00.000Z', '2026-11-04T09:00:00.000Z'),
+           ('o-pfn1', '0193f0c2-0000-7000-8000-000000000002', 'pl-pf', '', 1, '', 0.50, 0.50, 'Hall de entrada: lâmpada fundida.', NULL, '2026-11-04T09:30:00.000Z', '2026-11-04T09:30:00.000Z'),
+           ('o-pdx1', '0193f0c2-0000-7000-8000-000000000004', 'pl-pd', 'ZZ', 1, 'ZZ', 0.33, 0.66, 'Fraction code missing from the list.', NULL, '2026-12-01T08:10:00.000Z', '2026-12-01T08:10:00.000Z');
+         INSERT INTO photo(id, observation_id, visit_id, file_path, taken_at, annotation_json, created_at) VALUES
+           ('ph-1', 'o-pp1', NULL, 'projects/0193f0c2-0000-7000-8000-000000000001/photos/ph-1.jpg', '2026-10-24T23:49:10.000Z', NULL, '2026-10-24T23:50:00.000Z'),
+           ('ph-2', 'o-pp2', 'vx', 'projects/0193f0c2-0000-7000-8000-000000000001/photos/ph-2.jpg', '2026-10-25T00:29:00.000Z', NULL, '2026-10-25T00:30:00.000Z'),
+           ('ph-3', 'o-pp2', NULL, 'projects/0193f0c2-0000-7000-8000-000000000001/photos/ph-3.jpg', '2026-10-25T00:29:30.000Z', NULL, '2026-10-25T00:30:01.000Z'),
+           ('ph-4', 'o-pfa1', NULL, 'projects/0193f0c2-0000-7000-8000-000000000002/photos/ph-4.jpg', '2026-11-03T09:59:00.000Z', '{\"v\":1,\"shapes\":[{\"t\":\"ellipse\",\"cx\":0.3,\"cy\":0.4,\"rx\":0.1,\"ry\":0.1}]}', '2026-11-03T10:00:00.000Z');
+         INSERT INTO sequence_freeze(project_id, seq_key, frozen_at, source) VALUES
+           ('0193f0c2-0000-7000-8000-000000000001', '', '2026-12-10T23:31:00.000Z', 'migration'),
+           ('0193f0c2-0000-7000-8000-000000000002', 'A', '2026-12-01T10:00:00.000Z', 'report'),
+           ('0193f0c2-0000-7000-8000-000000000002', 'B', '2026-12-14T12:00:00.000Z', 'migration'),
+           ('0193f0c2-0000-7000-8000-000000000004', 'ZZ', '2026-12-14T12:00:00.000Z', 'migration');
+         INSERT INTO setting(key, value) VALUES ('language', 'pt');",
+    )
+    .unwrap();
+    assert_eq!(migrations::current_version(&conn).unwrap(), 3);
+}
+
+const PP: &str = "0193f0c2-0000-7000-8000-000000000001";
+const PF: &str = "0193f0c2-0000-7000-8000-000000000002";
+const PE: &str = "0193f0c2-0000-7000-8000-000000000003";
+const PD: &str = "0193f0c2-0000-7000-8000-000000000004";
+
+/// Every row of `table` as `id -> (column -> value)`, values compared as they are stored.
+fn table_rows(conn: &Connection, table: &str, key: &[&str]) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, rusqlite::types::Value>> {
+    let cols: Vec<String> = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap().query_map([], |r| r.get(1)).unwrap().map(|r| r.unwrap()).collect();
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+    stmt.query_map([], |r| {
+        let mut row = std::collections::BTreeMap::new();
+        for (i, c) in cols.iter().enumerate() {
+            row.insert(c.clone(), r.get::<_, rusqlite::types::Value>(i)?);
+        }
+        Ok(row)
+    })
+    .unwrap()
+    .map(|r| r.unwrap())
+    .map(|row| {
+        let id = key.iter().map(|k| format!("{:?}", row[*k])).collect::<Vec<_>>().join("|");
+        (id, row)
+    })
+    .collect()
+}
+
+fn text(v: &rusqlite::types::Value) -> Option<String> {
+    match v {
+        rusqlite::types::Value::Text(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Sprint 7c: a v3 database with data goes to v4. Nothing is deleted and no value that was set
+/// changes; the only differences are an implicit Visita per project that had observations with no
+/// visit, the NULL `created_visit_id` / `visit_id` that now point at it, and the new visit columns.
+#[test]
+fn v3_database_migrates_to_v4_with_an_implicit_visit_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v3_db(&path);
+    let before = Connection::open(&path).unwrap();
+    let old: Vec<_> = [("project", &["id"][..]), ("fraction", &["id"]), ("plan", &["id"]), ("observation", &["id"]), ("photo", &["id"]), ("setting", &["key"]), ("sequence_freeze", &["project_id", "seq_key"]), ("visit", &["id"])]
+        .iter()
+        .map(|(t, k)| (*t, *k, table_rows(&before, t, k)))
+        .collect();
+    drop(before);
+
+    let opened = db::open(&path).unwrap();
+    assert!(!opened.freshly_created);
+    let conn = opened.conn;
+    assert_eq!(migrations::current_version(&conn).unwrap(), 4);
+    assert!(migrations::is_latest(&conn).unwrap());
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    assert!(conn.prepare("PRAGMA foreign_key_check").unwrap().query([]).unwrap().next().unwrap().is_none());
+    assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+    // The temp table is gone with the migration.
+    let temp: i64 = conn.query_row("SELECT count(*) FROM sqlite_temp_master WHERE name = 'v4_first'", [], |r| r.get(0)).unwrap();
+    assert_eq!(temp, 0);
+
+    // Visits: pp had `vx` already and unvisited observations (first at 23:50 on 24 Oct, UTC); pf and
+    // pd had only unvisited ones; pe has none and gets none.
+    let visits = table_rows(&conn, "visit", &["id"]);
+    let of = |p: &str| -> Vec<_> { visits.values().filter(|v| text(&v["project_id"]).as_deref() == Some(p)).collect() };
+    assert_eq!(visits.len(), 4);
+    assert!(of(PE).is_empty(), "a project with no observations gets no visit");
+    for p in [PP, PF, PD] {
+        for v in of(p) {
+            assert!(text(&v["closed_at"]).is_some(), "every visit is closed by the migration");
+            assert!(checkflat_core::ids::is_id(&text(&v["id"]).unwrap()) || text(&v["id"]).unwrap() == "vx");
+        }
+    }
+    assert_eq!(of(PP).len(), 2);
+    let by_number = |p: &str, n: i64| -> std::collections::BTreeMap<String, rusqlite::types::Value> {
+        of(p).into_iter().find(|v| v["number"] == rusqlite::types::Value::Integer(n)).unwrap_or_else(|| panic!("visit {n} of {p}")).clone()
+    };
+    // `vx` was created first (1 Oct), so it is Visita 1; the implicit one is Visita 2, dated the UTC day of the first unvisited observation.
+    assert_eq!(text(&by_number(PP, 1)["id"]).as_deref(), Some("vx"));
+    assert_eq!(text(&by_number(PP, 1)["date"]).as_deref(), Some("2026-10-01"));
+    assert_eq!(text(&by_number(PP, 1)["attendees"]).as_deref(), Some("Eng. Silva"), "an existing visit keeps its data");
+    let implicit = by_number(PP, 2);
+    assert_eq!(text(&implicit["date"]).as_deref(), Some("2026-10-24"));
+    assert_eq!(text(&implicit["created_at"]).as_deref(), Some("2026-10-24T23:50:00.000Z"));
+    assert_eq!((text(&implicit["attendees"]).as_deref(), text(&implicit["notes"]).as_deref(), text(&implicit["report_lang"]).as_deref()), (Some(""), Some(""), Some("en")));
+    let pf1 = by_number(PF, 1);
+    assert_eq!((text(&pf1["date"]).as_deref(), text(&pf1["created_at"]).as_deref()), (Some("2026-11-03"), Some("2026-11-03T10:00:00.000Z")));
+    assert_eq!(text(&by_number(PD, 1)["date"]).as_deref(), Some("2026-12-01"));
+    let open: i64 = conn.query_row("SELECT count(*) FROM visit WHERE closed_at IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(open, 0, "no visit is left open: the next + asks to start one");
+
+    // Every other table is as it was; observation and photo differ only in the NULLs that were filled.
+    for (table, key, rows) in &old {
+        let now = table_rows(&conn, table, key);
+        if *table != "visit" {
+            assert_eq!(now.len(), rows.len(), "{table}: no row added or deleted");
+        }
+        for (id, old_row) in rows {
+            let new_row = &now[id];
+            for (col, was) in old_row {
+                if new_row[col] == *was {
+                    continue;
+                }
+                let filled = matches!((*table, col.as_str()), ("observation", "created_visit_id") | ("photo", "visit_id"));
+                assert!(filled && *was == rusqlite::types::Value::Null, "{table}.{col} of {id} changed from {was:?} to {:?}", new_row[col]);
+            }
+        }
+    }
+    let obs = table_rows(&conn, "observation", &["id"]);
+    let created = |id: &str| text(&obs[&format!("{:?}", rusqlite::types::Value::Text(id.into()))]["created_visit_id"]);
+    assert_eq!(created("o-pp2").as_deref(), Some("vx"), "a visit that was set is kept");
+    assert_eq!(created("o-pp1"), text(&implicit["id"]));
+    assert_eq!(created("o-pp5"), text(&implicit["id"]), "all of a project's unvisited observations share its Visita");
+    assert_eq!(created("o-pfn1"), text(&pf1["id"]));
+    assert!(created("o-pdx1").is_some(), "a code the fraction list lacks is filled too");
+    let photos = table_rows(&conn, "photo", &["id"]);
+    let visit_of = |id: &str| text(&photos[&format!("{:?}", rusqlite::types::Value::Text(id.into()))]["visit_id"]);
+    assert_eq!(visit_of("ph-1"), text(&implicit["id"]), "a photo of a filled observation follows it");
+    assert_eq!(visit_of("ph-2").as_deref(), Some("vx"));
+    assert_eq!(visit_of("ph-3"), None, "a photo with no visit on an observation that had one is left alone");
+    assert_eq!(visit_of("ph-4"), text(&pf1["id"]));
+    // No observation has been resolved, and nothing was renumbered or unfrozen.
+    let resolved: i64 = conn.query_row("SELECT count(*) FROM observation WHERE resolved_at IS NOT NULL OR resolved_visit_id IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(resolved, 0);
+    assert_eq!(sequences::frozen_keys(&conn, PF).unwrap(), ["A", "B"]);
+    assert_eq!(observations::get(&conn, "o-pfa2").unwrap().display_ref, "TP-A-02");
+    assert!(observations::get(&conn, "o-pp4").unwrap().display_ref.starts_with("ALV"));
+
+    // The app works on it: a visit starts as number 3 for pp, a new observation records it, and
+    // a project that never had a visit starts at 1.
+    let v = visits::start(&conn, PP, "2026-12-16", "").unwrap();
+    assert_eq!(v.number, 3);
+    common::insert_plan(&conn, "pl-pe", PE);
+    let first = visits::start(&conn, PE, "2026-12-16", "").unwrap();
+    assert_eq!(first.number, 1);
+    let new = observations::create_observation(&conn, dir.path(), "pl-pp", 0.5, 0.5, "", "", &[common::staged_photo(dir.path())]).unwrap();
+    assert_eq!((new.seq, new.created_visit_id.as_deref()), (6, Some(v.id.as_str())));
+    // A partial unique index backs "one open visit per project", and the number is unique too.
+    let dup = conn.execute("INSERT INTO visit(id, project_id, date, created_at, number) VALUES ('dup', ?1, '2026-12-16', 't', 99)", [PP]);
+    assert!(dup.is_err(), "a second open visit in one project is refused by the index");
+    let dup = conn.execute("INSERT INTO visit(id, project_id, date, created_at, number, closed_at) VALUES ('dup', ?1, '2026-12-16', 't', 1, 't')", [PP]);
+    assert!(dup.is_err(), "so is a repeated number");
+}
+
+/// D-008 for migration 4: the backup is the untouched v3 file, written once, with no visit columns.
+#[test]
+fn v3_to_v4_writes_a_v3_backup_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v3_db(&path);
+    drop(db::open(&path).unwrap());
+
+    let bak = dir.path().join("checkflat.db.bak-v3");
+    let bconn = Connection::open(&bak).unwrap();
+    assert_eq!(user_version(&bconn), 3);
+    let cols: Vec<String> = bconn.prepare("PRAGMA table_info(visit)").unwrap().query_map([], |r| r.get(1)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(!cols.iter().any(|c| c == "number" || c == "closed_at"));
+    assert_eq!(common::count(&bconn, "visit"), 1);
+    let nulls: i64 = bconn.query_row("SELECT count(*) FROM observation WHERE created_visit_id IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(nulls, 8, "the backup still has the NULLs");
+    assert_eq!(common::count(&bconn, "observation"), 9);
+    drop(bconn);
+    drop(db::open(&path).unwrap());
+    assert!(!dir.path().join("checkflat.db.bak-v4").exists(), "reopening at v4 copies nothing more");
+}
+
+/// A v4 migration that fails leaves the file at v3 with every row, whether it fails at its first
+/// statement (on open, the production path) or after the backfill has run.
+#[test]
+fn failed_v3_to_v4_leaves_the_db_at_v3_with_all_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v3_db(&path);
+    let rows = |c: &Connection| ["project", "fraction", "plan", "observation", "photo", "visit", "sequence_freeze"].map(|t| table_rows(c, t, if t == "sequence_freeze" { &["project_id", "seq_key"][..] } else { &["id"][..] }));
+    let before = rows(&Connection::open(&path).unwrap());
+
+    // On open: a `number` column that is already there makes migration 4's first ALTER fail.
+    Connection::open(&path).unwrap().execute_batch("ALTER TABLE visit ADD COLUMN number INTEGER;").unwrap();
+    let Err(err) = db::open(&path) else { panic!("migration 4 must fail") };
+    assert!(matches!(err, CoreError::Migration(_)), "{err}");
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(user_version(&conn), 3);
+    assert!(dir.path().join("checkflat.db.bak-v3").exists(), "the backup came first");
+    conn.execute_batch("ALTER TABLE visit DROP COLUMN number;").unwrap();
+    assert_eq!(rows(&conn), before);
+    drop(conn);
+
+    // After the backfill: migration 4 as shipped, then a statement that fails. Nothing of it stays.
+    let failing: &'static str = Box::leak(format!("{}\nINSERT INTO no_such_table VALUES (1);", migrations::SQL_V4).into_boxed_str());
+    let list = Migrations::new(vec![M::up(migrations::SQL_V1), M::up(migrations::SQL_V2).foreign_key_check(), M::up(migrations::SQL_V3), M::up(failing)]);
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    assert!(migrations::apply_with(&mut conn, Some(&path), &list).is_err());
+    assert_eq!(user_version(&conn), 3);
+    assert_eq!(rows(&conn), before, "the new visits, the filled NULLs and the columns rolled back");
+    let cols: Vec<String> = conn.prepare("PRAGMA table_info(visit)").unwrap().query_map([], |r| r.get(1)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(!cols.iter().any(|c| c == "closed_at"));
+    assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_temp_master WHERE name = 'v4_first'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    drop(conn);
+
+    // The file is still a good v3: the real migration then works.
+    let conn = db::open(&path).unwrap().conn;
+    assert_eq!(migrations::current_version(&conn).unwrap(), 4);
+    assert_eq!(common::count(&conn, "visit"), 4);
+}
+
+/// A project whose observations all have a visit already (a file written by a future build, or
+/// by hand) gets no implicit visit; the migration runs on an empty database too.
+#[test]
+fn migration_4_adds_nothing_where_there_is_nothing_to_visit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    write_v3_db(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("UPDATE observation SET created_visit_id = 'vx' WHERE project_id = '0193f0c2-0000-7000-8000-000000000001';")
+        .unwrap();
+    let conn = db::open(&path).unwrap().conn;
+    let pp: i64 = conn.query_row("SELECT count(*) FROM visit WHERE project_id = ?1", [PP], |r| r.get(0)).unwrap();
+    assert_eq!(pp, 1, "only vx: nothing to add");
+    assert_eq!(conn.query_row("SELECT number FROM visit WHERE id = 'vx'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(common::count(&conn, "visit"), 3, "pf and pd still get theirs");
 }

@@ -37,7 +37,7 @@ fn next_seq(conn: &Connection, project_id: &str) -> i64 {
 }
 
 fn create(conn: &Connection, plan: &Plan, fraction: &str) -> checkflat_core::Result<checkflat_core::models::Observation> {
-    observations::create_observation(conn, &common::data_dir_of(conn), &plan.id, 0.5, 0.5, fraction, "", &common::one_photo(conn))
+    common::create_observation(conn, &common::data_dir_of(conn), &plan.id, 0.5, 0.5, fraction, "", &common::one_photo(conn))
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn project_scope_takes_consecutive_numbers_and_renders_refs() {
     assert_eq!(next_seq(&conn, &plan.project_id), 1);
     let pins: Vec<_> = [(0.1, 0.2), (0.5, 0.5), (1.0, 0.0)]
         .iter()
-        .map(|&(x, y)| observations::create_observation(&conn, dir.path(), &plan.id, x, y, "", " first ", &common::one_photo(&conn)).unwrap())
+        .map(|&(x, y)| common::create_observation(&conn, dir.path(), &plan.id, x, y, "", " first ", &common::one_photo(&conn)).unwrap())
         .collect();
     assert_eq!(pins.iter().map(|o| o.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
     assert_eq!(pins[0].description, "first");

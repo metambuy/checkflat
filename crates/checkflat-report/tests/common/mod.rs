@@ -110,5 +110,14 @@ pub fn observation(conn: &Connection, data: &Path, plan: &Plan, x: f64, y: f64, 
 
 #[allow(clippy::too_many_arguments)]
 pub fn observation_in(conn: &Connection, data: &Path, plan: &Plan, x: f64, y: f64, fraction: &str, description: &str, photos: &[PhotoInput]) -> String {
+    ensure_visit(conn, &plan.project_id);
     observations::create_observation(conn, data, &plan.id, x, y, fraction, description, photos).unwrap().id
+}
+
+/// Starts a visit for the project when none is open: saving an observation needs one (D-032).
+pub fn ensure_visit(conn: &Connection, project_id: &str) {
+    use checkflat_core::repo::visits;
+    if visits::open_for(conn, project_id).unwrap().is_none() {
+        visits::start(conn, project_id, "2026-12-16", "").unwrap();
+    }
 }

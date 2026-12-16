@@ -66,8 +66,31 @@ pub struct Fraction {
     pub created_at: String,
 }
 
+/// A site visit (Sprint 7c, D-032). `number` is the "Visita 2" a printed report names, fixed per
+/// project; `date` is `yyyy-mm-dd` (the day of the visit, set by the user); a visit is open until
+/// `closed_at` is set, and a project has at most one open visit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Visit {
+    pub id: String,
+    pub project_id: String,
+    pub number: i64,
+    pub date: String,
+    /// Free text, shown on the report's cover only when it is not empty.
+    pub attendees: String,
+    pub closed_at: Option<String>,
+    pub created_at: String,
+}
+
+impl Visit {
+    pub fn is_open(&self) -> bool {
+        self.closed_at.is_none()
+    }
+}
+
 /// An observation. The displayed ref is computed from the project's template and never stored
-/// (`refs`). Photos are in [`Photo`]; visits follow in Sprint 7.
+/// (`refs`). Photos are in [`Photo`]; the visit it was created in and the one that resolved it are
+/// `created_visit_id` / `resolved_visit_id` (D-032).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {

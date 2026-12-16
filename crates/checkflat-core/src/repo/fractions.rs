@@ -27,34 +27,42 @@ pub fn list(conn: &Connection, project_id: &str) -> Result<Vec<Fraction>> {
     Ok(all)
 }
 
-/// One line of the project screen's Fractions section: a fraction (`""` = no fraction) and how many
-/// open observations it has.
+/// One line of the project screen's Fractions section: a fraction (`""` = no fraction), how many
+/// open observations it has and how many closed ones (D-032).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FractionCount {
     pub code: String,
     pub count: i64,
+    pub closed: i64,
 }
 
-/// The Fractions section (D-030): the blank fraction first, only when it has open observations,
-/// then every listed fraction (also with none) and any code that observations carry but the list
-/// lacks (a fraction deleted from the list cannot happen while it is used, but an imported row
-/// could), all in natural order. Counts are open observations: what the list and the report show.
+/// The Fractions section (D-030): the blank fraction first, only when it has observations (open or,
+/// since D-032, closed: a fraction with only closed ones can still be put in a report), then every
+/// listed fraction (also with none) and any code that observations carry but the list lacks (a
+/// fraction deleted from the list cannot happen while it is used, but an imported row could), all in
+/// natural order. `count` is open observations: what the list and the report's open section show.
 pub fn summary(conn: &Connection, project_id: &str) -> Result<Vec<FractionCount>> {
     let mut stmt = conn.prepare(
-        "SELECT fraction, count(*) FROM observation WHERE project_id = ?1 AND resolved_at IS NULL GROUP BY fraction COLLATE NOCASE",
+        "SELECT fraction, sum(resolved_at IS NULL), sum(resolved_at IS NOT NULL) FROM observation WHERE project_id = ?1 GROUP BY fraction COLLATE NOCASE",
     )?;
-    let used: Vec<(String, i64)> = stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let count_of = |code: &str| used.iter().find(|(c, _)| c.to_lowercase() == code.to_lowercase()).map_or(0, |(_, n)| *n);
-    let mut out: Vec<FractionCount> = list(conn, project_id)?.into_iter().map(|f| FractionCount { count: count_of(&f.code), code: f.code }).collect();
-    for (code, n) in &used {
+    let used: Vec<(String, i64, i64)> = stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let counts_of = |code: &str| used.iter().find(|(c, _, _)| c.to_lowercase() == code.to_lowercase()).map_or((0, 0), |(_, open, closed)| (*open, *closed));
+    let mut out: Vec<FractionCount> = list(conn, project_id)?
+        .into_iter()
+        .map(|f| {
+            let (count, closed) = counts_of(&f.code);
+            FractionCount { count, closed, code: f.code }
+        })
+        .collect();
+    for (code, open, closed) in &used {
         if !code.is_empty() && !out.iter().any(|f| f.code.to_lowercase() == code.to_lowercase()) {
-            out.push(FractionCount { code: code.clone(), count: *n });
+            out.push(FractionCount { code: code.clone(), count: *open, closed: *closed });
         }
     }
     out.sort_by(|a, b| refs::fraction_cmp(&a.code, &b.code));
-    let blank = count_of("");
-    if blank > 0 {
-        out.insert(0, FractionCount { code: String::new(), count: blank });
+    let (open, closed) = counts_of("");
+    if open + closed > 0 {
+        out.insert(0, FractionCount { code: String::new(), count: open, closed });
     }
     Ok(out)
 }
