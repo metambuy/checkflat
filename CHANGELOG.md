@@ -8,7 +8,7 @@
 - **Fix:** after a reopening and the cancelling of the visit, the card of the earlier visit no longer counts the observation as resolved there.
 - The error text "só se pode reabrir na visita em que foi resolvida" is gone.
 - Dev builds: the Seed screen can create closed observations (fraction ZC) for the report measurements.
-- Tests: Rust 222 (was 214), frontend 197 (was 191). Emulator checks E1–E7 and the E5 report in D-033. The P30 re-measure of the report (56 open + 40 closed against D-029's ≈ 21 s, ≈ 534 MB) and its touch checklist are pending. Windows pending the preview.
+- Tests: Rust 222 (was 214), frontend 197 (was 191). Emulator checks E1–E7 and the E5 report in D-033. **P30 re-measure (2026-12-17, rebuilt "Perf A1 4a": 56 open with 168 photos + 40 closed): 56 open 17.7 s and ≈ 545 MB; with the 40 closed entries 24.4 s and ≈ 609 MB (limit 650 MB, 60 s), 100 pages, 12.2 MB. Each closed entry costs about 1.5 MB of memory, so the limit is reached at about 65 closed entries; a smaller closed crop is the first remedy, not built (D-033).** The P30 touch checklist is pending. Windows pending the preview.
 
 ## Sprint 7c: 2026-12-16 (visits and follow-ups, database migration 4; D-032)
 - **Visits.** A project has visits: start one (date, optional attendees), end it, at most one open at a time. A new observation is saved in the open visit, and so are its photos. Without an open visit the app offers to start one.
