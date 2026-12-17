@@ -1223,3 +1223,90 @@ Items 3 and 5 are races, covered by the unit tests only.
 **Backlog (from finding 3).** `visits::discard_unreported` reads the project's report history, which is files, before it deletes the visit. A report still being written when the visit is cancelled is not seen: it could name a visit that no longer exists, and the next visit would take its number again, which is what the check is there to prevent. The window is a visit cancelled during a report run. Closing it needs a lock shared by report generation and `discard_visit` (or refusing the discard while a report runs); it cannot go inside the SQL transaction, because reports are files. Not built, and not in Sprint 7d unless asked.
 
 **Pending.** The Windows installer is CI only, pending the preview. Client question 5 is open (the default stays).
+
+
+## D-033: Sprint 7d: plan crop in the closed section, reopen in a later visit (2026-12-17 …)
+**Context.** The client's answers of 2026-12-17 (plan §0, D-032, questions 2 and 3): the report's closed section gets **the plan crop (still no photos)**, and **a closed problem that comes back is reopened with the same number, also in a later visit**. D-032 built the opposite of both on purpose (the defaults): a text-only closed section, and Reabrir only in the visit that resolved the observation. Approved plan: `docs/sprint-7-plan.md`, Part 7d. Branch `sprint-7d`. **No database migration** (the schema stays at v4), so no migration super review.
+
+**Martín's decisions at approval (2026-12-17):**
+1. **Only the last closure is kept.** No new table. The alternative (every closure and reopening kept) would have been migration 5 and a super review.
+2. **The "Reaberta · fechada na Visita N" line stays** on a reopened observation in the open list.
+3. **Audit** every query and UI check that reads `resolved_visit_id` (below), with a test that reopens in a later visit and checks each of them.
+4. **For Sprint 8:** the archive must carry this rule (below).
+5. Stop before the P30 re-measure and show the E5 PDF.
+
+**The rule.** **Open or closed is `resolved_at` alone.** Reopening in a later visit clears `resolved_at` and **keeps `resolved_visit_id`**, the visit that had closed it:
+
+| State | `resolved_at` | `resolved_visit_id` |
+|---|---|---|
+| Open, never closed | NULL | NULL |
+| Closed | the time | the visit that closed it |
+| Reopened in a later visit | NULL | the visit that had closed it |
+
+- **Reopen in the visit that resolved it** is still an undo: both columns are cleared (`NULLIF(resolved_visit_id, open visit)`), so nothing of the resolution is left.
+- **Closing it again** overwrites the kept visit. The earlier closure then exists only in the PDFs made at the time.
+- **Not recorded:** the visit that reopened it. A visit whose only action was a reopening still counts as empty and can be cancelled (Anular); the observation stays open. Resolving by mistake in the reopening visit and then Reabrir forgets the Visita-2 note.
+- **Numbers:** the number, `seq_key`, the counters and `sequence_freeze` are not touched (7b). A reopened observation renumbers with its sequence while it is provisional, like any other.
+
+**What this replaces.** D-032's "Reabrir works only in the visit that resolved it" (`reopen_other_visit` is gone, with its texts), and its text-only closed section.
+
+**Sprint 8 (archive) must carry this rule.** An exported observation has `resolved_visit_id` and no `resolved_at` when it is open and was reopened. The import must keep both columns as they are, and nothing in it may infer "closed" from `resolved_visit_id` alone (a reader that did would close every reopened observation again). A fixture with a reopened observation belongs in the archive's round-trip test. The importer must also keep the `resolved_visit_id` link valid: if the visit travels, its number and date are what "fechada na Visita N" prints. Listed in plan §4 next to Sprint 8's must-fixes.
+
+**Outcome.**
+- **Core.**
+  - `observations::reopen`: needs an open visit (`no_open_visit`); in a later visit it clears `resolved_at` only.
+  - `visits::status`: `resolved_here` also requires `resolved_at`. A visit cancelled after a reopening makes the visit that had closed the observation the latest one again, which would have counted it as resolved there.
+  - `Observation` carries `resolvedVisitNumber` and `resolvedVisitDate` (a join in the shared SELECT). They replace the row-only number and the workaround in the list screen.
+- **Audit of every reader of `resolved_visit_id` and `resolved_at`** (found with grep, then each checked):
+
+| Reader | Goes by | A reopened observation is |
+|---|---|---|
+| `list_open_for_project` / `list_closed_for_project` (report's sections) | `resolved_at` | open |
+| `collect`'s freeze (keys of open and closed lists) | those lists | frozen as an open one |
+| Cover "Fechadas nesta visita" (`closed_here`) | the closed list, then `resolved_visit_id = this visit` (now also `resolved_at` set, explicitly) | not listed |
+| Closed section's "Fechada na Visita N" | closed list only | not there |
+| Open entry's "Reaberta" line | `resolved_at` NULL and a kept visit | the line |
+| `visits::status`: `carried_open`, `open_total` | `resolved_at IS NULL` | open |
+| `visits::status`: `resolved_here` | **fixed: also `resolved_at IS NOT NULL`** | not counted |
+| `visits::status`: `new_here` | `created_visit_id` | unchanged |
+| `visits::discard` (empty check) | `created_visit_id`, or a resolved observation of this visit (**now also `resolved_at`**) | not "used by" the kept visit. In practice a kept visit is always an earlier, closed one, which cannot be discarded anyway, so this is defence in depth |
+| `fractions::summary` counts | `resolved_at` | open |
+| List filters (Em aberto / Resolvidas / counts) | `resolvedAt` | Em aberto |
+| `rowAction` (button) | `resolvedAt` first | Resolver |
+| Pin colour (`PlanViewer`) | `resolvedAt` | open colour |
+| Plan pin list / pin bar "Resolvida" tag | `resolvedAt` | no tag |
+| List row's "Resolvida na Visita N" | `resolvedAt` set | not shown; "reaberta · resolvida na Visita N" instead |
+
+- **Report.**
+  - One crop function (`make_crop`) for the open and the closed observations: the same window, level, 800 px, 16 greys and blue pin with the app's label. A closed entry has no photo and no overview; a plan not prepared on the device shows the existing placeholder and counts in `without_snapshot`. `Stats` gains `closed` (crops printed).
+  - **Closed entry layout** (`report.typ`): rule, ID and plan title, then the 80 mm crop on the left and the description with the opened and the closed line (on two lines: together they are wider than the column) on the right. A description taller than the crop goes below it at full width. Kept whole on a page up to `KEEP_MAX_CLOSED` = 240 mm (the body is 261 mm), so two short entries fit a page; a taller entry may break after its header and crop, which stay together. The long-description flow of the 7c review still works.
+  - **Cover and closed section for an observation closed in V2, reopened in V3, closed in V4** (checked in a Rust test and on the emulator): a report made in V2 lists it on the cover and says "Fechada na Visita 2"; in V3 it is among the open ones with "Reaberta · fechada na Visita 2 · 10.12.2026" and not on the cover; in V4 it is on the cover and says "Fechada na Visita 4"; in V5 it is only in the closed section.
+- **App (EN/PT).** Reabrir is on every resolved row and pin. In the visit that resolved it, it acts at once (the undo). For one resolved earlier, or with no visit open: a question ("Reabrir LAM-A-01? Foi resolvida na Visita 2 (10.12.2026). Volta a ficar em aberto, com o mesmo número."), then the visit gate (the start dialog when no visit is open, or the "Continuar a Visita N…" question), then the reopening. The question comes first because Resolver does not undo a reopening: it would record a new closure on this visit's cover. Cancelling the question or the gate changes nothing (`visit/reopen.ts`, a pure flow). The list row says "reaberta · resolvida na Visita 2"; Android Back closes the question on the plan.
+- **Dev seed.** `dev_seed_observations` gains `closed`: the observations go in their own fraction `ZC` and are resolved at once (the Dev → Seed screen has a checkbox). A report of the other fractions is the same set as without them. Used for E5 and for the P30 re-measure.
+- **Tests: Rust 222 (214 on `main`), frontend 197 (191).** `pnpm check`, `cargo test --workspace --all-features` and clippy `-D warnings` clean.
+  - `tests/visits.rs` (core): the same-visit undo; close, reopen, close and reopen across four visits (columns, number, `resolvedVisitNumber/Date`); reopen then cancel the visit (`resolved_here` 0); a frozen and a provisional sequence (number and counter unchanged, a later delete behaves as in 7b). The 7c test that expected `reopen_other_visit` is replaced.
+  - `tests/closed.rs` (report): **`a_reopened_observation_is_open_everywhere`**, the audit test: closed in V2, reopened in V3, then lists, the visit's counts, the Fractions summary, the plan's pin, `collect` and its freeze, the cover, the closed section, the "Reaberta" line and the PDF's text, each checked; the V2–V5 timeline test, including identical crop bytes open and closed; each closed entry has its labelled crop and no photo or overview; entries whole on a page, two to a page, and a long description below its crop (on the PDF's drawn images and text); the placeholder without tiles.
+  - Frontend: `rowAction`, `reopenedFrom` and the filters for a reopened observation; `visit/reopen.test.ts` (undo with no question; question, gate, reopen in order; cancelling either changes nothing; a failing reopen is not swallowed).
+- **Mutation-checked** (each fails at least one test): `resolved_here` without `resolved_at`; reopen forgetting the closing visit; the closed list by `resolved_visit_id`; the open list by `resolved_visit_id`; no closed crop; closed entries kept only up to 150 mm; no "Reaberta" line; the cover without the visit filter; Resolvidas by `resolvedVisitId`; the gate skipped in `reopenFlow`.
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-17).** The 7c data was backed up first (a tar of `projects/`, `checkflat.db`, `reports/`, kept outside the repository). Driven by DevTools over the WebView socket; screenshots with `adb exec-out screencap` of the emulator only. The P30 was not attached.
+
+| # | Check | Result |
+|---|---|---|
+| E1 | install over the 7c build | ✅ `user_version` 4, `integrity_check` ok, 64 observations, 9 visits, 7 projects as before, every old report present, no new backup file (no migration) |
+| E2 | project "Sprint 7d E2" (per fraction): Visita 1 four observations, Visita 2 resolves two, Visita 3 open (today). Resolvidas in the list: both rows have Reabrir (none in 7c). Reabrir `LAM-A-01`: the question names Visita 2 (10.12.2026); Cancelar leaves it resolved; confirm: open, same number, `resolved_visit_id` kept, the row says "reaberta · resolvida na Visita 2", counts Em aberto 3 / Resolvidas 1. On the plan, `LAM-A-02`: Reabrir, Cancelar (unchanged), Reabrir (confirm): the pin loses the `resolved` class and the pin bar's "Resolvida" tag | ✅ |
+| E3 | reports in Visita 3, 4, 5 of that project | ✅ as the table above. V3: "Fechadas nesta visita (1)" lists only what V3 closed (`LAM-A-03`); `LAM-A-01` and `-02` open with "Reaberta · fechada na Visita 2 · 10.12.2026". V4: `LAM-A-01` on the cover and "Fechada na Visita 4" (no trace of Visita 2); `LAM-A-02` still has its note. V5: no cover list; the closed section has `-01` (V4) and `-03` (V3) |
+| E4 | Reabrir with Visita 5 open and dated 19.12 (today 17.12): question, then "Continuar a Visita 5 (19.12) ou terminar e iniciar nova?"; Cancelar there changes nothing; Continuar reopens. Then with no visit open: question, then the start dialog; Cancelar changes nothing and starts no visit; Iniciar starts Visita 6 (today) and reopens | ✅ |
+| E5 | "Review PR 12" (A1 plan, tiles on the device): 4 open + 10 closed in fraction ZC, one description of 12 long lines. Report PT | ✅ 10 pages, 1,395,787 B, 13.1 s in the debug build (snapshots 3.9 s, photos 1.4 s), `closed` 10, `withoutSnapshot` 0. Pages 6–10 are the closed section, two entries a page; the long one has its text below the crop and still shares a page with the previous one. PDF shown to Martín |
+| E6 | a project with an observation closed in Visita 2 and reopened in Visita 3; Visita 3 cancelled ("Anular visita" is offered: the reopening is not recorded); force-stop, relaunch | ✅ the latest visit is Visita 2, `resolvedHere` 0, `openTotal` 1, `carriedOpen` 1; `integrity_check` ok. With the 7c `resolved_here` it would count the observation as resolved in Visita 2 |
+| E7 | 360 CSS px (`wm density 480`), font scale 1.5, PT and EN: the open list, the question, the plan's pin bar of a resolved pin; display reset afterwards | ✅ no horizontal overflow (`scrollWidth` 360); the question wraps inside its card; the bar's five buttons end at 348 px. Reabrir on a pin resolved in the open visit acts at once (the undo, no question) |
+
+Seen and left as it is:
+- At font scale 1.5 the list row's plan line is cut with an ellipsis ("reaberta · resolvi…"), as 7c's "Resolvida na Visita…" already was (single-line, fixed-height rows).
+- The start dialog's intro ("Para guardar observações é preciso uma visita. Inicie a de hoje.") is the one "+" uses; it also shows when Reabrir has to start a visit.
+- The relaunch in E6 restored a stored sheet draft of an earlier sprint's test with its visit question (unrelated, dismissed).
+
+**Pending.**
+- **The P30 re-measure** (plan Part 7d, section 7): "Perf A1 4a" with 56 open observations (D-029: ≈ 21 s, ≈ 534 MB, limit 650 MB) and then the same plus 40 closed ones, with the fast sampler, order A, B, A, B. Not done: it waits for Martín's go and for the CI build. The D-033 numbers go here when measured.
+- The P30 checklist by touch (plan Part 7d, section 8).
+- Windows: CI only, pending the preview. Client question 5 is open (the default stays).

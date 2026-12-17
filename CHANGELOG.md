@@ -1,5 +1,15 @@
 # Changelog
 
+## Sprint 7d: 2026-12-17 (closed observations with the plan crop, reopen in a later visit; D-033)
+- **Reabrir in a later visit, with the same number** (the client's answer of 2026-12-17). A resolved observation can be reopened in any open visit: it becomes open again, is carried over and keeps its number. In the visit that resolved it, Reabrir still acts at once; for one resolved in an earlier visit the app asks first ("Reabrir LAM-A-01? Foi resolvida na Visita 2 (10.12.2026). Volta a ficar em aberto, com o mesmo número."), then starts a visit if none is open or asks about an old one, as Resolver does. Cancelling either step changes nothing. Every resolved row and pin now has Reabrir.
+- **Only the last closure is kept.** While it is open again the observation remembers the visit that had closed it ("reaberta · resolvida na Visita 2" in the list). Closing it again replaces that. The visit that reopened it is not recorded, so a visit with only a reopening can still be cancelled. **No database migration.**
+- **Report: the plan crop in the closed section** (no photos, no overview). Each closed entry has the same crop and numbered pin as an open one, with its description and "Aberta na Visita 1 · … Fechada na Visita 2 · …" beside it (below it when the text is longer). An entry stays whole on a page; two short ones fit a page.
+- **Report: an observation reopened in a later visit** is among the open ones with "Reaberta · fechada na Visita 2 · 10.12.2026", is not on the cover's "Fechadas nesta visita", and leaves the closed section until it is closed again (then "Fechada na Visita 4").
+- **Fix:** after a reopening and the cancelling of the visit, the card of the earlier visit no longer counts the observation as resolved there.
+- The error text "só se pode reabrir na visita em que foi resolvida" is gone.
+- Dev builds: the Seed screen can create closed observations (fraction ZC) for the report measurements.
+- Tests: Rust 222 (was 214), frontend 197 (was 191). Emulator checks E1–E7 and the E5 report in D-033. The P30 re-measure of the report (56 open + 40 closed against D-029's ≈ 21 s, ≈ 534 MB) and its touch checklist are pending. Windows pending the preview.
+
 ## Sprint 7c: 2026-12-16 (visits and follow-ups, database migration 4; D-032)
 - **Visits.** A project has visits: start one (date, optional attendees), end it, at most one open at a time. A new observation is saved in the open visit, and so are its photos. Without an open visit the app offers to start one.
 - **Follow-up.** What is still open when a visit ends is carried to the next one. In a visit an observation can be **resolved** (Resolver) and, in the same visit, **reopened** (Reabrir); a problem that comes back later is a new observation. Resolved pins are green on the plan.
