@@ -98,6 +98,38 @@ export function restoreTarget(d: SheetDraft, pinIds: string[]): { sheet: "create
   return d.observationId !== null && pinIds.includes(d.observationId) ? { sheet: "edit", selectedId: d.observationId } : null;
 }
 
+/** What the plan screen opens for a restored draft: the sheet, the pin to select (edit) and the draft that seeds it. */
+export interface Reopen {
+  sheet: "create" | "edit";
+  selectedId: string | null;
+  seed: SheetDraft;
+}
+
+/**
+ * Reopens the sheet that was open when the app was killed. A create sheet saves into a visit, so it
+ * goes `through` the visit gate, which may end cancelled: `open` is then never called. The draft is
+ * handed over **only inside `open`**, so a cancelled gate leaves nothing in the screen that could seed
+ * a later sheet (D-032, review of `0bea38c`); the stored copy stays for the next start. An edit sheet
+ * opens at once. "dropped": nothing to reopen it on (the pin is gone), so the caller clears the stored
+ * draft; "asked": the gate decides; "opened": done.
+ */
+export function reopenSheet(d: SheetDraft, pinIds: string[], through: (go: () => void) => unknown, open: (r: Reopen) => void): "dropped" | "asked" | "opened" {
+  const target = restoreTarget(d, pinIds);
+  if (!target) return "dropped";
+  const r: Reopen = { ...target, seed: d };
+  if (target.sheet === "edit") {
+    open(r);
+    return "opened";
+  }
+  void through(() => open(r));
+  return "asked";
+}
+
+/** The draft a sheet of this mode starts from: the restored one, and only for a sheet of its own mode. */
+export function sheetSeed(restored: SheetDraft | null, mode: "create" | "edit"): SheetDraft | null {
+  return restored?.mode === mode ? restored : null;
+}
+
 export interface DraftSaver {
   /** Write soon (coalesces rapid changes). */
   schedule(d: SheetDraft): void;

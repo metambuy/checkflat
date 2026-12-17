@@ -29,7 +29,7 @@
   import Icon from "../components/Icon.svelte";
   import VisitGate from "../visit/VisitGate.svelte";
   import { devlog } from "../devlog";
-  import { createDraftSaver, DRAFT_KEY, restoreTarget, type SheetDraft, type SheetState } from "../sheet/draft";
+  import { createDraftSaver, DRAFT_KEY, reopenSheet, sheetSeed, type SheetDraft, type SheetState } from "../sheet/draft";
   import { discardMessageKey, sheetIsDirty } from "../sheet/discard";
   import { saveThenRefresh } from "../sheet/flow";
 
@@ -38,8 +38,10 @@
   let { projectId, planId, recovered = null, focusId = null }: { projectId: string; planId: string; recovered?: SheetDraft | null; focusId?: string | null } = $props();
   // The input of an open sheet is kept stored (SQLite) until the sheet closes, so it survives Android
   // killing the app, e.g. behind the camera (sheet/draft.ts).
-  // Seeds the first sheet only; closing it (save, cancel, Back) ends the restore.
-  let restoredDraft = $state<SheetDraft | null>(untrack(() => recovered));
+  // Seeds the first sheet only; closing it (save, cancel, Back) ends the restore. Set only when the
+  // sheet is actually reopened (`restoreSheet`), never while a visit question is still pending: a
+  // cancelled question must leave nothing behind that a later "+" could pick up.
+  let restoredDraft = $state<SheetDraft | null>(null);
   const saver = createDraftSaver((raw) => api.setSetting(DRAFT_KEY, raw), 400, (e) => console.warn("[draft] could not store the sheet draft", e));
 
   let plan = $state<Plan | null>(null);
@@ -153,24 +155,25 @@
 
   /** The sheet that was open when the app was killed comes back with its input and photos. */
   function restoreSheet(d: SheetDraft) {
-    const target = restoreTarget(d, pins.map((p) => p.id));
-    if (!target) {
-      // Nothing to reopen it on: drop it, so it can never seed another observation's sheet.
-      restoredDraft = null;
-      void saver.clear();
-    } else if (target.sheet === "create") {
-      // Saving needs an open visit, and an update from 7b has none (migration 4 closes them all):
-      // through the gate, like "+". If the user cancels it the draft stays stored for the next start.
-      const reopen = () => {
-        setDraft({ ...noDraft, draft: { x: d.x, y: d.y } });
-        sheet = "create";
-      };
-      if (visitGate) void visitGate.run(reopen);
-      else reopen();
-    } else {
-      selectedId = target.selectedId;
-      sheet = "edit";
-    }
+    // A create sheet saves into a visit, and an update from 7b has none (migration 4 closes them
+    // all): it goes through the gate, like "+". If the user cancels the question the draft stays
+    // stored for the next start and nothing here keeps it (`reopenSheet`).
+    const how = reopenSheet(
+      d,
+      pins.map((p) => p.id),
+      (go) => (visitGate ? void visitGate.run(go) : go()),
+      (r) => {
+        if (r.sheet === "create") {
+          setDraft({ ...noDraft, draft: { x: r.seed.x, y: r.seed.y } });
+        } else {
+          selectedId = r.selectedId;
+        }
+        restoredDraft = r.seed;
+        sheet = r.sheet;
+      },
+    );
+    // Nothing to reopen it on: drop it, so it can never seed another observation's sheet.
+    if (how === "dropped") void saver.clear();
   }
 
   function startAdd() {
@@ -471,9 +474,9 @@
   </div>
 
   {#if createShown}
-    <ObservationSheet {projectId} initial={restoredDraft?.mode === "create" ? restoredDraft : null} onstate={sheetState} saving={ds.saving} error={sheetError} locked={confirmDiscard} onsave={saveObservation} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
+    <ObservationSheet {projectId} initial={sheetSeed(restoredDraft, "create")} onstate={sheetState} saving={ds.saving} error={sheetError} locked={confirmDiscard} onsave={saveObservation} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
   {:else if sheet === "edit" && selected}
-    <ObservationSheet {projectId} observation={selected} initial={restoredDraft?.mode === "edit" ? restoredDraft : null} onstate={sheetState} saving={editSaving} error={sheetError} locked={confirmDiscard} onsave={saveEdit} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
+    <ObservationSheet {projectId} observation={selected} initial={sheetSeed(restoredDraft, "edit")} onstate={sheetState} saving={editSaving} error={sheetError} locked={confirmDiscard} onsave={saveEdit} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
   {/if}
   <VisitGate bind:this={visitGate} {projectId} onerror={(e) => (error = e)} onchanged={() => void refreshVisit()} />
   <ConfirmDialog
