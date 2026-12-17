@@ -171,6 +171,7 @@
   "report.opened_in": "Opened in visit {number} · {date}",
   "report.opened_on": "Opened on {date}",
   "report.closed_in": "Closed in visit {number} · {date}",
+  "report.reopened": "Reopened · closed in visit {number} · {date}",
   "report.closed_on": "Closed on {date}",
   "error.report": "The report could not be generated: {message}",
   "dev.seed": "Seed observations",
@@ -232,6 +233,9 @@
   "observations.resolve": "Resolve",
   "observations.reopen": "Reopen",
   "observations.resolved_in": "Resolved in Visit {number}",
+  "observations.reopen_confirm": "Reopen {ref}? It was resolved in Visit {number} ({date}). It becomes open again, with the same number.",
+  "observations.reopen_confirm_plain": "Reopen {ref}? It becomes open again, with the same number.",
+  "observations.reopened_from": "reopened · resolved in Visit {number}",
   "observations.resolved": "Resolved",
   "observations.open_closed": "{open} open · {closed} closed",
   "observations.open_closed_one": "{open} open · {closed} closed",
@@ -239,6 +243,5 @@
   "error.no_open_visit": "No visit is in progress. Start a visit first.",
   "error.visit_open": "This project already has a visit in progress. End it before starting another.",
   "error.visit_in_use": "This visit already has observations, photos or a report recorded: you can end it, but not cancel it.",
-  "error.reopen_other_visit": "An observation can only be reopened in the visit that resolved it. If the problem came back, record a new observation.",
   "report.item_visit": "{date} · {visit} · {fractions} · {lang} · {pages} · {size}"
 }

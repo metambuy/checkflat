@@ -20,6 +20,9 @@
 // A kept-together block taller than this may break after all: unbreakable, it would overflow the
 // page (the body is 261 mm) and be clipped.
 #let KEEP_MAX = 150mm
+// A closed entry (header, crop, text) is kept whole up to this height, which is nearly the page
+// body: two of them fit a page, and only a longer one is allowed to break (D-033).
+#let KEEP_MAX_CLOSED = 240mm
 
 #set page(paper: "a4", margin: (x: 20mm, top: 18mm, bottom: 18mm), footer: context [
   #set text(9pt, fill: luma(110))
@@ -70,9 +73,9 @@
 #let label(s) = text(style: "italic", fill: luma(80))[#s:]
 
 // Kept on one page, unless taller than KEEP_MAX.
-#let keep(body) = layout(size => {
+#let keep(body, max: KEEP_MAX) = layout(size => {
   let h = measure(width: size.width, body).height
-  block(width: 100%, breakable: h > KEEP_MAX, body)
+  block(width: 100%, breakable: h > max, body)
 })
 
 // Pin with the app's marker label ("3", "PC-01"), its tip on (px, py) inside a box W wide. The
@@ -157,7 +160,14 @@
         )
       ]
       #v(3mm)
-      #text(weight: "bold")[#L.id:] #o.ref
+      #grid(
+        columns: (auto, 1fr),
+        align: (left + bottom, right + bottom),
+        column-gutter: 4mm,
+        [#text(weight: "bold")[#L.id:] #o.ref],
+        // An observation a later visit reopened says where it had been closed (D-033).
+        if o.reopened != "" { text(size: 9pt, style: "italic", fill: luma(80))[#o.reopened] },
+      )
       #v(2mm)
       #rule
       #v(2mm)
@@ -193,8 +203,51 @@
   ]
 ]
 
-// ---- the closed observations (client 2026-10-01, D-032): all of them since the project started,
-// after the open ones, text only: reference, plan, description, where it was opened and closed ----
+// ---- the closed observations (client 2026-10-01 and 2026-12-17, D-032, D-033): all of them since the
+// project started, after the open ones, with the plan crop and its labelled pin but no photos and no
+// overview. Per entry: the ID and plan title, the crop on the left column, and on the right the
+// description and where it was opened and closed; a description taller than the crop goes below
+// the crop, at full width. An entry stays on one page up to KEEP_MAX_CLOSED; a taller one may break
+// after its header and crop, which stay together ----
+#let closed_crop(c) = if c.crop != none { crop(c.crop, c.marker) } else { missing }
+
+#let closed_entry(c) = {
+  let head = [
+    #rule
+    #v(3mm)
+    #grid(
+      columns: (1fr, auto),
+      align: (left + bottom, right + bottom),
+      column-gutter: 4mm,
+      text(weight: "bold")[#L.id: #c.ref],
+      text(size: 10pt, fill: luma(90))[#c.plan_title],
+    )
+    #v(2mm)
+  ]
+  let text_of(c) = [
+    #text(hyphenate: true)[#c.description]
+    #v(2.5mm)
+    // Two lines: both together are wider than the column beside the crop.
+    #text(size: 9pt, style: "italic", fill: luma(80))[#c.opened #linebreak() #c.closed]
+  ]
+  layout(size => {
+    let side = size.width - W - GUTTER
+    let crop_h = if c.crop != none { W * c.crop.aspect } else { 30mm }
+    if measure(width: side, text_of(c)).height <= crop_h {
+      block(width: 100%, breakable: false)[
+        #head
+        #grid(columns: (W, 1fr), column-gutter: GUTTER, closed_crop(c), text_of(c))
+      ]
+    } else {
+      block(width: 100%, breakable: true)[
+        #block(width: 100%, breakable: false)[#head #closed_crop(c)]
+        #v(2.5mm)
+        #text_of(c)
+      ]
+    }
+  })
+}
+
 #if data.closed.len() > 0 [
   #pagebreak(weak: true)
   #text(size: 14pt, weight: "bold", fill: blue)[#data.closed_title]
@@ -204,22 +257,7 @@
     #set block(spacing: 0pt)
     #for (k, c) in data.closed.enumerate() [
       #if k > 0 { v(5mm) }
-      // Kept on one page unless taller than KEEP_MAX: a long description may run over a page.
-      #keep[
-        #rule
-        #v(3mm)
-        #grid(
-          columns: (1fr, auto),
-          align: (left + bottom, right + bottom),
-          column-gutter: 4mm,
-          text(weight: "bold")[#L.id: #c.ref],
-          text(size: 10pt, fill: luma(90))[#c.plan_title],
-        )
-        #v(2mm)
-        #text(hyphenate: true)[#c.description]
-        #v(2.5mm)
-        #text(size: 9pt, style: "italic", fill: luma(80))[#c.opened · #c.closed]
-      ]
+      #keep(max: KEEP_MAX_CLOSED, closed_entry(c))
     ]
   ]
 ]
