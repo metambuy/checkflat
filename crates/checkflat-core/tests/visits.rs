@@ -119,7 +119,7 @@ fn an_observation_needs_an_open_visit_and_records_it_with_its_photos() {
 }
 
 #[test]
-fn resolve_stores_the_visit_and_time_and_reopen_works_only_in_that_visit() {
+fn resolve_stores_the_visit_and_time_and_reopen_in_the_same_visit_is_an_undo() {
     let dir = tempfile::tempdir().unwrap();
     let (conn, pid, plan) = setup(dir.path(), Scope::Project);
     let v1 = start(&conn, &pid, "2026-12-10");
@@ -128,12 +128,13 @@ fn resolve_stores_the_visit_and_time_and_reopen_works_only_in_that_visit() {
 
     let r = observations::resolve(&conn, &a.id).unwrap();
     assert_eq!(r.resolved_visit_id.as_deref(), Some(v1.id.as_str()), "it may be resolved in the visit that created it");
+    assert_eq!((r.resolved_visit_number, r.resolved_visit_date.as_deref()), (Some(1), Some("2026-12-10")));
     assert!(r.resolved_at.is_some());
     assert_eq!(observations::resolve(&conn, &a.id).unwrap().resolved_at, r.resolved_at, "resolving twice changes nothing");
     assert_eq!(observations::get(&conn, &b.id).unwrap().resolved_at, None);
 
     let open = observations::reopen(&conn, &a.id).unwrap();
-    assert_eq!((open.resolved_visit_id, open.resolved_at), (None, None), "reopened in the same visit");
+    assert_eq!((open.resolved_visit_id, open.resolved_visit_number, open.resolved_at), (None, None, None), "reopened in the same visit: nothing of the resolution is left");
     assert_eq!(observations::reopen(&conn, &a.id).unwrap().resolved_at, None, "reopening an open one changes nothing");
     observations::resolve(&conn, &a.id).unwrap();
 
@@ -141,16 +142,113 @@ fn resolve_stores_the_visit_and_time_and_reopen_works_only_in_that_visit() {
     visits::close(&conn, &v1.id).unwrap();
     assert_eq!(code(observations::resolve(&conn, &b.id).unwrap_err()), "no_open_visit");
     assert_eq!(code(observations::reopen(&conn, &a.id).unwrap_err()), "no_open_visit");
-    // A later visit cannot reopen what an earlier one resolved: a problem that comes back is new.
-    let v2 = start(&conn, &pid, "2026-12-16");
-    assert_eq!(code(observations::reopen(&conn, &a.id).unwrap_err()), "reopen_other_visit");
     assert_eq!(observations::get(&conn, &a.id).unwrap().resolved_visit_id.as_deref(), Some(v1.id.as_str()), "refused: unchanged");
-    // It resolves what stayed open, and that one can be reopened in this visit.
-    let rb = observations::resolve(&conn, &b.id).unwrap();
-    assert_eq!(rb.resolved_visit_id.as_deref(), Some(v2.id.as_str()));
-    observations::reopen(&conn, &b.id).unwrap();
     assert_eq!(code(observations::resolve(&conn, "missing").unwrap_err()), "not_found");
     assert_eq!(code(observations::reopen(&conn, "missing").unwrap_err()), "not_found");
+}
+
+/// Client 2026-12-17 (D-033): a closed problem that comes back is reopened with the same number, in
+/// a later visit. Only the last closure is kept: while open again it still names the visit that had
+/// closed it, and closing it again replaces that.
+#[test]
+fn a_closed_observation_is_reopened_in_a_later_visit_with_the_same_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, plan) = setup(dir.path(), Scope::Project);
+    let get = |id: &str| observations::get(&conn, id).unwrap();
+    let v1 = start(&conn, &pid, "2026-12-01");
+    let a = add(&conn, &plan, "");
+    let b = add(&conn, &plan, "");
+    observations::resolve(&conn, &a.id).unwrap();
+    visits::close(&conn, &v1.id).unwrap();
+
+    let v2 = start(&conn, &pid, "2026-12-10");
+    let r = observations::resolve(&conn, &b.id).unwrap();
+    assert_eq!(r.resolved_visit_id.as_deref(), Some(v2.id.as_str()));
+    visits::close(&conn, &v2.id).unwrap();
+
+    // Visita 3 reopens the one Visita 1 closed: same ref, open, the closing visit kept.
+    let v3 = start(&conn, &pid, "2026-12-16");
+    let re = observations::reopen(&conn, &a.id).unwrap();
+    assert_eq!((re.display_ref.as_str(), re.seq), (a.display_ref.as_str(), a.seq), "the same number");
+    assert_eq!(re.resolved_at, None, "open");
+    assert_eq!(re.resolved_visit_id.as_deref(), Some(v1.id.as_str()), "the visit that had closed it is kept");
+    assert_eq!((re.resolved_visit_number, re.resolved_visit_date.as_deref()), (Some(1), Some("2026-12-01")));
+    assert_eq!(re.created_visit_id, a.created_visit_id, "and where it was opened");
+    assert_eq!(observations::reopen(&conn, &a.id).unwrap(), re, "reopening an open one changes nothing, the kept visit included");
+
+    // Closed again in Visita 3: this closure replaces the old one.
+    let again = observations::resolve(&conn, &a.id).unwrap();
+    assert_eq!((again.resolved_visit_id.as_deref(), again.resolved_visit_number), (Some(v3.id.as_str()), Some(3)));
+    assert!(again.resolved_at.is_some());
+    visits::close(&conn, &v3.id).unwrap();
+
+    // Visita 4 reopens it once more (and b, closed in Visita 2); an undo in the same visit forgets it all.
+    let v4 = start(&conn, &pid, "2026-12-20");
+    for id in [&a.id, &b.id] {
+        let o = observations::reopen(&conn, id).unwrap();
+        assert!(o.resolved_at.is_none() && o.resolved_visit_id.is_some());
+    }
+    assert_eq!(get(&b.id).resolved_visit_number, Some(2));
+    let c = add(&conn, &plan, "");
+    observations::resolve(&conn, &c.id).unwrap();
+    let undone = observations::reopen(&conn, &c.id).unwrap();
+    assert_eq!((undone.resolved_visit_id, undone.resolved_visit_number), (None, None), "resolved and reopened in the same visit: nothing is left of it");
+    assert_eq!(visits::get(&conn, &v4.id).unwrap().number, 4);
+    // Numbers are the ones they always were.
+    assert_eq!((get(&a.id).seq, get(&b.id).seq, get(&c.id).seq), (1, 2, 3));
+}
+
+/// A reopened observation keeps `resolved_visit_id` and has no `resolved_at`. Every count and list
+/// that is about "resolved" must go by `resolved_at`; a visit's own numbers must not count it.
+#[test]
+fn a_reopened_observation_is_not_counted_as_resolved_in_the_visit_that_closed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, plan) = setup(dir.path(), Scope::Project);
+    let v1 = start(&conn, &pid, "2026-12-01");
+    let a = add(&conn, &plan, "");
+    observations::resolve(&conn, &a.id).unwrap();
+    visits::close(&conn, &v1.id).unwrap();
+
+    let v2 = start(&conn, &pid, "2026-12-10");
+    observations::reopen(&conn, &a.id).unwrap();
+    // Visita 2 has recorded nothing it could be named by, so a mistaken one can still be cancelled…
+    visits::discard(&conn, &v2.id).unwrap();
+    assert!(observations::get(&conn, &a.id).unwrap().resolved_at.is_none(), "…and the observation stays open");
+    // …and the latest visit is Visita 1 again, which must not count the observation as resolved
+    // (its `resolved_visit_id` still points there).
+    let s = visits::status(&conn, &pid).unwrap();
+    assert_eq!(s.visit.as_ref().map(|v| v.number), Some(1));
+    assert_eq!((s.resolved_here, s.open_total, s.carried_open, s.new_here), (0, 1, 0, 1), "open, created in Visita 1, not resolved in it");
+    // Visita 1 has the observation as created in it, so it still cannot be discarded: ended anyway.
+    assert_eq!(code(visits::discard(&conn, &v1.id).unwrap_err()), "visit_in_use");
+}
+
+#[test]
+fn reopening_does_not_touch_the_numbers_of_a_frozen_or_a_provisional_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, plan) = setup(dir.path(), Scope::Project);
+    let v1 = start(&conn, &pid, "2026-12-01");
+    let [a, b, c] = [add(&conn, &plan, ""), add(&conn, &plan, ""), add(&conn, &plan, "")];
+    observations::resolve(&conn, &b.id).unwrap();
+    visits::close(&conn, &v1.id).unwrap();
+    start(&conn, &pid, "2026-12-10");
+    let counter = |c: &Connection| projects::get(c, &pid).unwrap().next_seq;
+    assert_eq!(counter(&conn), 4);
+
+    // Provisional: reopening renumbers nothing, and a later delete renumbers as in 7b.
+    let re = observations::reopen(&conn, &b.id).unwrap();
+    assert_eq!((re.display_ref.as_str(), re.provisional, counter(&conn)), ("LAM-02", true, 4));
+    observations::delete_pin(&conn, dir.path(), &a.id).unwrap();
+    assert_eq!(observations::get(&conn, &b.id).unwrap().display_ref, "LAM-01", "the reopened one moves down with the rest, like any other");
+    assert_eq!(observations::get(&conn, &c.id).unwrap().display_ref, "LAM-02");
+
+    // Frozen: the gap stays, the number is the same after resolve → reopen.
+    sequences::freeze(&conn, &pid, [""], FreezeSource::Report).unwrap();
+    observations::resolve(&conn, &c.id).unwrap();
+    let re = observations::reopen(&conn, &c.id).unwrap();
+    assert_eq!((re.display_ref.as_str(), re.provisional), ("LAM-02", false));
+    observations::delete_pin(&conn, dir.path(), &b.id).unwrap();
+    assert_eq!(observations::get(&conn, &c.id).unwrap().display_ref, "LAM-02", "frozen: no renumbering");
 }
 
 #[test]

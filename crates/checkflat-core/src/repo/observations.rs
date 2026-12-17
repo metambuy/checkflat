@@ -39,11 +39,13 @@ fn check_pos(x: f64, y: f64) -> Result<()> {
     }
 }
 
-/// Observation columns joined with the project's ref settings, so every row renders its ref, and
-/// whether its sequence is frozen (`provisional` = not yet, D-031).
+/// Observation columns joined with the project's ref settings, so every row renders its ref,
+/// whether its sequence is frozen (`provisional` = not yet, D-031), and the number and date of the
+/// visit that resolved it.
 const SELECT: &str = "SELECT o.*, p.code AS p_code, p.ref_template AS p_template, p.seq_scope AS p_scope,
+    rv.number AS rv_number, rv.date AS rv_date,
     NOT EXISTS (SELECT 1 FROM sequence_freeze f WHERE f.project_id = o.project_id AND f.seq_key = o.seq_key) AS provisional
-    FROM observation o JOIN project p ON p.id = o.project_id";
+    FROM observation o JOIN project p ON p.id = o.project_id LEFT JOIN visit rv ON rv.id = o.resolved_visit_id";
 
 /// A project's stored template. Templates are validated on save; a bad one must still never break
 /// a read.
@@ -77,6 +79,8 @@ fn row_to_observation(r: &Row<'_>) -> rusqlite::Result<Observation> {
         description: r.get("description")?,
         created_visit_id: r.get("created_visit_id")?,
         resolved_visit_id: r.get("resolved_visit_id")?,
+        resolved_visit_number: r.get("rv_number")?,
+        resolved_visit_date: r.get("rv_date")?,
         resolved_at: r.get("resolved_at")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
@@ -247,7 +251,8 @@ pub fn update_observation(
 /// Marks the observation resolved in the project's open visit (`no_open_visit` without one),
 /// storing the visit and the time. It may be resolved in the visit that created it. Resolving a
 /// resolved observation changes nothing. The observation keeps its number and its place in its
-/// sequence (D-031 renumbering treats it like any other).
+/// sequence (D-031 renumbering treats it like any other). For one that was reopened, this visit
+/// replaces the one that had closed it before (D-033: only the last closure is kept).
 pub fn resolve(conn: &Connection, id: &str) -> Result<Observation> {
     let tx = conn.unchecked_transaction()?;
     let obs = get(&tx, id)?;
@@ -262,21 +267,19 @@ pub fn resolve(conn: &Connection, id: &str) -> Result<Observation> {
     get(conn, id)
 }
 
-/// Opens a resolved observation again, only in the visit that resolved it and only while that visit
-/// is open: `no_open_visit` without one, `reopen_other_visit` for an observation resolved in an
-/// earlier visit (a problem that comes back later is a new observation). Reopening an open
-/// observation changes nothing.
+/// Opens a resolved observation again, with the same number, in the project's open visit
+/// (`no_open_visit` without one). In the visit that resolved it this is an undo: nothing is left of
+/// the resolution. In a later visit the problem came back (client 2026-12-17, D-033): only
+/// `resolved_at` is cleared, which makes it open everywhere, and `resolved_visit_id` keeps the visit
+/// that had closed it until it is resolved again. Reopening an open observation changes nothing.
 pub fn reopen(conn: &Connection, id: &str) -> Result<Observation> {
     let tx = conn.unchecked_transaction()?;
     let obs = get(&tx, id)?;
     let visit = visits::open_for(&tx, &obs.project_id)?.ok_or(CoreError::NoOpenVisit)?;
     if obs.resolved_at.is_some() {
-        if obs.resolved_visit_id.as_deref() != Some(visit.id.as_str()) {
-            return Err(CoreError::ReopenOtherVisit);
-        }
         tx.execute(
-            "UPDATE observation SET resolved_visit_id = NULL, resolved_at = NULL, updated_at = ?2 WHERE id = ?1",
-            params![id, clock::now_iso()],
+            "UPDATE observation SET resolved_visit_id = NULLIF(resolved_visit_id, ?2), resolved_at = NULL, updated_at = ?3 WHERE id = ?1",
+            params![id, visit.id, clock::now_iso()],
         )?;
     }
     tx.commit()?;
