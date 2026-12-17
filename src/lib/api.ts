@@ -117,6 +117,8 @@ export interface DeleteEffect {
  */
 export interface ObservationRow extends Observation {
   planTitle: string;
+  /** Number of the visit that resolved it (null: not resolved, or a visit that is gone). */
+  resolvedVisitNumber: number | null;
   photoId: string | null;
   thumbPath: string | null;
   thumbAnnotation: Annotation | null;
@@ -192,6 +194,8 @@ export interface ReportInfo {
   fractions: string[] | null;
   pages: number;
   bytes: number;
+  /** The visit it was made in (null: made before visits existed, or in a project with none). */
+  visit: { id: string; number: number; date: string } | null;
   /** UTC, RFC 3339: when it was generated. */
   createdAt: string;
 }
@@ -215,7 +219,34 @@ export interface ReportResult {
 /** One line of the project screen's Fractions section (`""` = no fraction). */
 export interface FractionCount {
   code: string;
+  /** Open observations. */
   count: number;
+  /** Closed (resolved) observations (D-032). */
+  closed: number;
+}
+/** A visit to the site (D-032): numbered per project, at most one open at a time. */
+export interface Visit {
+  id: string;
+  projectId: string;
+  number: number;
+  /** `yyyy-mm-dd`, the day of the visit (the device's local day when it started, editable). */
+  date: string;
+  attendees: string;
+  /** UTC, RFC 3339; null while the visit is open. */
+  closedAt: string | null;
+  createdAt: string;
+}
+/** The project screen's visit card: the open visit (else the latest one) and its follow-up counts. */
+export interface VisitStatus {
+  visit: Visit | null;
+  /** Still open and created in an earlier visit: what this visit follows up. */
+  carriedOpen: number;
+  /** Resolved in this visit. */
+  resolvedHere: number;
+  /** Created in this visit. */
+  newHere: number;
+  /** All the open observations of the project. */
+  openTotal: number;
 }
 /** A report run in progress (`report_running`, D-029). */
 export interface RunningReport {
@@ -258,7 +289,7 @@ export const api = {
   deletePlan: (id: string) => invoke<void>("delete_plan", { id }),
   getPlan: (id: string) => invoke<Plan>("get_plan", { id }),
   listPins: (planId: string) => invoke<Observation[]>("list_pins", { planId }),
-  /** The project's open observations, newest first (the report's order). */
+  /** The project's observations, open and closed, newest first; the list screen filters them. */
   listObservations: (projectId: string) => invoke<ObservationRow[]>("list_observations", { projectId }),
   /** Makes the missing list thumbnails among these photos and returns those that are ready (a broken photo is left out). */
   ensureThumbnails: (projectId: string, photoIds: string[]) => invoke<ThumbReady[]>("ensure_thumbnails", { projectId, photoIds }),
@@ -299,8 +330,22 @@ export const api = {
   listReports: (projectId: string) => invoke<ReportInfo[]>("list_reports", { projectId }),
   /** Deletes a report: its PDF, metadata and share copies. */
   deleteReport: (projectId: string, reportId: string) => invoke<void>("delete_report", { projectId, reportId }),
-  /** Open observations per fraction, "no fraction" (`""`) first when it has any (D-030). */
+  /** Open and closed observations per fraction, "no fraction" (`""`) first when it has any (D-030, D-032). */
   fractionSummary: (projectId: string) => invoke<FractionCount[]>("fraction_summary", { projectId }),
+  /** The visit card: the open visit (else the latest) with the follow-up counts (D-032). */
+  getVisitStatus: (projectId: string) => invoke<VisitStatus>("get_visit_status", { projectId }),
+  /** `date`: `yyyy-mm-dd`. Refused (`visit_open`) while another visit is open, unless `replacing`
+   * names it: that visit is ended in the same transaction (the gate's "end it and start new"). */
+  startVisit: (projectId: string, date: string, attendees: string, replacing?: string) => invoke<Visit>("start_visit", { projectId, date, attendees, replacing: replacing ?? null }),
+  updateVisit: (id: string, date: string, attendees: string) => invoke<Visit>("update_visit", { id, date, attendees }),
+  /** Ends the visit; what is still open carries over to the next one. */
+  closeVisit: (id: string) => invoke<Visit>("close_visit", { id }),
+  /** Cancels an open visit nothing was done in (`visit_in_use` otherwise). */
+  discardVisit: (id: string) => invoke<void>("discard_visit", { id }),
+  /** Marks it resolved in the open visit (`no_open_visit` without one). */
+  resolveObservation: (id: string) => invoke<Observation>("resolve_observation", { id }),
+  /** Opens it again, only in the visit that resolved it (`reopen_other_visit`). */
+  reopenObservation: (id: string) => invoke<Observation>("reopen_observation", { id }),
   /** The report run in progress, if any: a page reloaded during a run still sees it (D-029). */
   reportRunning: () => invoke<RunningReport | null>("report_running"),
   /** Opens a report in a PDF viewer (Android) or the default PDF app (desktop) (`no_pdf_app`, `no_report`). */

@@ -32,7 +32,7 @@ fn setup(data: &Path, scope: Scope) -> (Connection, String, Plan, Plan) {
 }
 
 fn create(conn: &Connection, plan: &Plan, fraction: &str) -> Observation {
-    observations::create_observation(conn, &common::data_dir_of(conn), &plan.id, 0.5, 0.5, fraction, "", &common::one_photo(conn)).unwrap()
+    common::create_observation(conn, &common::data_dir_of(conn), &plan.id, 0.5, 0.5, fraction, "", &common::one_photo(conn)).unwrap()
 }
 
 fn delete(conn: &Connection, o: &Observation) {

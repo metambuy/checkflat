@@ -1,6 +1,7 @@
 //! Observations as pins. A draft pin exists only in the UI; [`create_observation`] is the save of
 //! the observation sheet and the only place a sequence number is taken, so a cancelled draft never
-//! leaves a gap. How the number is chosen lives in [`assign_ref`] alone (D-020): per project or
+//! leaves a gap. Saving needs an open visit (D-032), recorded on the observation and its photos;
+//! [`resolve`] and [`reopen`] close and reopen an observation within a visit. How the number is chosen lives in [`assign_ref`] alone (D-020): per project or
 //! per fraction. Until a report includes a sequence, [`delete_pin`] renumbers the rest of it with
 //! no gaps and its counter follows; once frozen ([`sequences`], D-031) the counter only grows and
 //! a deleted number is never reused (D-017).
@@ -14,7 +15,7 @@ use crate::paths::RelPath;
 use crate::photos::{PhotoAnnotation, PhotoInput};
 use crate::refs::{self, Scope, Template};
 use crate::repo::sequences::Counter;
-use crate::repo::{fractions, photos, plans, projects, sequences};
+use crate::repo::{fractions, photos, plans, projects, sequences, visits};
 use crate::{clock, ids, CoreError, Result};
 
 /// Photos per observation (client 2026-10-13, D-025); checked on create and edit, before anything
@@ -95,12 +96,27 @@ pub fn list_for_plan(conn: &Connection, plan_id: &str) -> Result<Vec<Observation
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Open observations of a project, newest first (the in-app list's order; the report sorts them by
-/// reference instead, D-030). `id` is a UUID v7, so it breaks ties in the same millisecond
-/// chronologically. Sprint 7b adds the closed section.
+/// Every observation of a project, open and closed, newest first (the in-app list's order; the
+/// report sorts by reference instead, D-030). `id` is a UUID v7, so it breaks ties in the same
+/// millisecond chronologically.
+pub fn list_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Observation>> {
+    let mut stmt = conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 ORDER BY o.created_at DESC, o.id DESC"))?;
+    let rows = stmt.query_map([project_id], row_to_observation)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Open observations of a project (not resolved), newest first. The report's open section.
 pub fn list_open_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Observation>> {
     let mut stmt =
         conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.resolved_at IS NULL ORDER BY o.created_at DESC, o.id DESC"))?;
+    let rows = stmt.query_map([project_id], row_to_observation)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Closed (resolved) observations of a project, newest first: the report's closed section.
+pub fn list_closed_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Observation>> {
+    let mut stmt =
+        conn.prepare(&format!("{SELECT} WHERE o.project_id = ?1 AND o.resolved_at IS NOT NULL ORDER BY o.created_at DESC, o.id DESC"))?;
     let rows = stmt.query_map([project_id], row_to_observation)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -141,8 +157,9 @@ fn assign_ref(tx: &Connection, project: &Project, fraction: &str, now: &str) -> 
 /// Save of the observation sheet: in one transaction add the fraction if it is new
 /// ([`fractions::ensure`], whose canonical code is what gets stored), assign the ref
 /// ([`assign_ref`]), insert the observation and move its staged photos in
-/// ([`photos::attach`]); one to [`MAX_PHOTOS`] photos are required. On any error nothing changes
-/// (staged files are back in `tmp/`).
+/// ([`photos::attach`]); one to [`MAX_PHOTOS`] photos are required. The project must have an open
+/// visit (`no_open_visit`), which both the observation and its photos record (D-032). On any
+/// error nothing changes (staged files are back in `tmp/`).
 #[allow(clippy::too_many_arguments)]
 pub fn create_observation(
     conn: &Connection,
@@ -162,14 +179,15 @@ pub fn create_observation(
     let now = clock::now_iso();
     let tx = conn.unchecked_transaction()?;
     let project = projects::get(&tx, &plan.project_id)?;
+    let visit = visits::open_for(&tx, &project.id)?.ok_or(CoreError::NoOpenVisit)?;
     let fraction = if fraction.is_empty() { fraction } else { fractions::ensure(&tx, &project.id, &fraction)?.code };
     let (seq, seq_key) = assign_ref(&tx, &project, &fraction, &now)?;
     tx.execute(
-        "INSERT INTO observation(id, project_id, plan_id, fraction, seq, seq_key, x_norm, y_norm, description, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-        params![id, project.id, plan_id, fraction, seq, seq_key, x, y, description.trim(), now],
+        "INSERT INTO observation(id, project_id, plan_id, fraction, seq, seq_key, x_norm, y_norm, description, created_visit_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![id, project.id, plan_id, fraction, seq, seq_key, x, y, description.trim(), visit.id, now],
     )?;
-    let moved = photos::attach(&tx, data_dir, &project.id, &id, new_photos, &now)?;
+    let moved = photos::attach(&tx, data_dir, &project.id, &id, new_photos, &now, Some(&visit.id))?;
     if let Err(e) = tx.commit() {
         photos::revert(&moved);
         return Err(e.into());
@@ -182,7 +200,8 @@ pub fn create_observation(
 /// here. The observation must end up with one to [`MAX_PHOTOS`] photos; an observation migrated
 /// from Sprint 3a (none) satisfies the minimum by adding one.
 /// One transaction: on any error the rows are unchanged and staged files are back in `tmp/`;
-/// removed files are deleted after the commit (row first, D-010).
+/// removed files are deleted after the commit (row first, D-010). Photos added here record the
+/// project's open visit, or none when no visit is open (an edit at the office stays possible).
 pub fn update_observation(
     conn: &Connection,
     data_dir: &Path,
@@ -214,13 +233,53 @@ pub fn update_observation(
     for p in &removed {
         tx.execute("DELETE FROM photo WHERE id = ?1", [&p.id])?;
     }
-    let moved = photos::attach(&tx, data_dir, &obs.project_id, id, new_photos, &now)?;
+    let visit = visits::open_for(&tx, &obs.project_id)?;
+    let moved = photos::attach(&tx, data_dir, &obs.project_id, id, new_photos, &now, visit.as_ref().map(|v| v.id.as_str()))?;
     if let Err(e) = photos::set_annotations(&tx, id, &annotations).and_then(|()| Ok(tx.commit()?)) {
         photos::revert(&moved);
         return Err(e);
     }
     let files: Vec<RelPath> = removed.iter().map(|p| p.file_path.clone()).collect();
     photos::remove_files(data_dir, &files);
+    get(conn, id)
+}
+
+/// Marks the observation resolved in the project's open visit (`no_open_visit` without one),
+/// storing the visit and the time. It may be resolved in the visit that created it. Resolving a
+/// resolved observation changes nothing. The observation keeps its number and its place in its
+/// sequence (D-031 renumbering treats it like any other).
+pub fn resolve(conn: &Connection, id: &str) -> Result<Observation> {
+    let tx = conn.unchecked_transaction()?;
+    let obs = get(&tx, id)?;
+    let visit = visits::open_for(&tx, &obs.project_id)?.ok_or(CoreError::NoOpenVisit)?;
+    if obs.resolved_at.is_none() {
+        tx.execute(
+            "UPDATE observation SET resolved_visit_id = ?2, resolved_at = ?3, updated_at = ?3 WHERE id = ?1",
+            params![id, visit.id, clock::now_iso()],
+        )?;
+    }
+    tx.commit()?;
+    get(conn, id)
+}
+
+/// Opens a resolved observation again, only in the visit that resolved it and only while that visit
+/// is open: `no_open_visit` without one, `reopen_other_visit` for an observation resolved in an
+/// earlier visit (a problem that comes back later is a new observation). Reopening an open
+/// observation changes nothing.
+pub fn reopen(conn: &Connection, id: &str) -> Result<Observation> {
+    let tx = conn.unchecked_transaction()?;
+    let obs = get(&tx, id)?;
+    let visit = visits::open_for(&tx, &obs.project_id)?.ok_or(CoreError::NoOpenVisit)?;
+    if obs.resolved_at.is_some() {
+        if obs.resolved_visit_id.as_deref() != Some(visit.id.as_str()) {
+            return Err(CoreError::ReopenOtherVisit);
+        }
+        tx.execute(
+            "UPDATE observation SET resolved_visit_id = NULL, resolved_at = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, clock::now_iso()],
+        )?;
+    }
+    tx.commit()?;
     get(conn, id)
 }
 

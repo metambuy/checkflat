@@ -4,8 +4,8 @@ import type { SheetDraft } from "./sheet/draft";
 
 /**
  * The observation list of a project (M7). `from` is the plan it was opened from (Back goes there;
- * null: the project screen). `filter` (a fraction code, null = all) and `scrollTop` are the list's
- * memory: the route carries them, so Back from a plan that was opened out of the list finds the list
+ * null: the project screen). `filter` (a fraction code, null = all), `status` and `scrollTop` are the
+ * list's memory: the route carries them, so Back from a plan that was opened out of the list finds the list
  * as it was left.
  */
 export interface ObservationsScreen {
@@ -14,7 +14,11 @@ export interface ObservationsScreen {
   from: { planId: string } | null;
   filter: string | null;
   scrollTop: number;
+  /** Which observations: the open ones (the default), the resolved ones, or those new in this visit (D-032). */
+  status: StatusFilter;
 }
+
+export type StatusFilter = "open" | "resolved" | "new";
 
 export type Screen =
   | { name: "projects" }

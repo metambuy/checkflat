@@ -5,14 +5,15 @@ use std::collections::HashMap;
 use checkflat_core::annotation::{self, Annotation};
 use checkflat_core::models::Observation;
 use checkflat_core::photos::{self, PhotoAnnotation, PhotoInput};
-use checkflat_core::repo::{observations, photos as photo_repo, plans, projects};
+use checkflat_core::repo::{observations, photos as photo_repo, plans, projects, visits};
 use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::error::AppResult;
 use crate::state::run_db;
 
-/// One row of the observation list: the observation, its plan's title and its first photo.
+/// One row of the observation list: the observation, its plan's title, the numbers of the visits
+/// that created and resolved it, and its first photo.
 /// `photo_id` is that photo (`None` for an observation migrated from Sprint 3a that has none);
 /// `thumb_path` is its small list thumbnail (absolute, for `convertFileSrc`) **if it has been made**
 /// — otherwise `None` and the page asks for it with `ensure_thumbnails`, so the list never waits
@@ -23,24 +24,28 @@ pub struct ObservationRow {
     #[serde(flatten)]
     pub observation: Observation,
     pub plan_title: String,
+    pub resolved_visit_number: Option<i64>,
     pub photo_id: Option<String>,
     pub thumb_path: Option<String>,
     pub thumb_annotation: Option<Annotation>,
 }
 
-/// The project's open observations, newest first, for the list screen (the report orders them by
-/// reference instead, D-030).
+/// The project's observations, open and closed, newest first, for the list screen, which filters
+/// them (the report orders them by reference instead, D-030).
 #[tauri::command]
 pub async fn list_observations(app: AppHandle, project_id: String) -> AppResult<Vec<ObservationRow>> {
     run_db(app, move |c, dir| {
         let titles: HashMap<String, String> = plans::list_for_project(c, &project_id)?.into_iter().map(|p| (p.id, p.title)).collect();
+        let numbers: HashMap<String, i64> = visits::list(c, &project_id)?.into_iter().map(|v| (v.id, v.number)).collect();
+        let number_of = |id: &Option<String>| id.as_ref().and_then(|id| numbers.get(id)).copied();
         let mut first = photo_repo::first_for_project(c, &project_id)?;
-        Ok(observations::list_open_for_project(c, &project_id)?
+        Ok(observations::list_for_project(c, &project_id)?
             .into_iter()
             .map(|o| {
                 let photo = first.remove(&o.id);
                 ObservationRow {
                     plan_title: titles.get(&o.plan_id).cloned().unwrap_or_default(),
+                    resolved_visit_number: number_of(&o.resolved_visit_id),
                     photo_id: photo.as_ref().map(|p| p.id.clone()),
                     thumb_path: photo
                         .as_ref()
@@ -55,6 +60,7 @@ pub async fn list_observations(app: AppHandle, project_id: String) -> AppResult<
     .await
 }
 
+/// The pins of a plan, open and resolved (the plan draws the resolved ones in green).
 #[tauri::command]
 pub async fn list_pins(app: AppHandle, plan_id: String) -> AppResult<Vec<Observation>> {
     run_db(app, move |c, _| observations::list_for_plan(c, &plan_id)).await
@@ -113,4 +119,16 @@ pub async fn delete_pin(app: AppHandle, id: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn pin_delete_effect(app: AppHandle, id: String) -> AppResult<observations::DeleteEffect> {
     run_db(app, move |c, _| observations::delete_effect(c, &id)).await
+}
+
+/// Marks the observation resolved in the open visit (`no_open_visit` without one).
+#[tauri::command]
+pub async fn resolve_observation(app: AppHandle, id: String) -> AppResult<Observation> {
+    run_db(app, move |c, _| observations::resolve(c, &id)).await
+}
+
+/// Opens it again, only in the visit that resolved it (`reopen_other_visit` otherwise).
+#[tauri::command]
+pub async fn reopen_observation(app: AppHandle, id: String) -> AppResult<Observation> {
+    run_db(app, move |c, _| observations::reopen(c, &id)).await
 }

@@ -209,7 +209,7 @@ fn trash_entry(data: &Path, project_id: &str) -> std::path::PathBuf {
 }
 
 fn new_report() -> NewReport {
-    NewReport { name: "Live - 2026-10-22 - PT.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, created_at: "2026-10-22T10:00:00.000Z".into() }
+    NewReport { name: "Live - 2026-10-22 - PT.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, created_at: "2026-10-22T10:00:00.000Z".into() }
 }
 
 /// D-029, D-030: a kill during a generation can leave part files, or a new PDF that no metadata

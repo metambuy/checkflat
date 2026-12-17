@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, restoreTarget, serializeDraft, type RecoveryDeps, type SheetDraft } from "./draft.ts";
+import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, reopenSheet, restoreTarget, serializeDraft, sheetSeed, type Reopen, type RecoveryDeps, type SheetDraft } from "./draft.ts";
 import type { Annotation } from "../annotate/model.ts";
 
 const NOW = 1_800_000_000_000;
@@ -165,6 +165,61 @@ test("restore: a create draft reopens the create sheet; an edit draft only if it
   const edit = draft({ mode: "edit", observationId: "o1" });
   assert.deepEqual(restoreTarget(edit, ["o0", "o1"]), { sheet: "edit", selectedId: "o1" });
   assert.equal(restoreTarget(edit, ["o0"]), null, "the pin is gone: nothing to restore (the draft must be dropped, not kept for another sheet)");
+});
+
+/** The plan screen's part of a restore: what it holds to seed the next sheet (`restoredDraft`). */
+function screen() {
+  const held: { seed: SheetDraft | null; opened: Reopen[] } = { seed: null, opened: [] };
+  const open = (r: Reopen) => {
+    held.opened.push(r);
+    held.seed = r.seed;
+  };
+  return { held, open };
+}
+
+test("restore: a cancelled visit question leaves nothing that could seed the next \"+\" (review of 0bea38c)", () => {
+  const { held, open } = screen();
+  let asked = 0;
+  // The gate is asked and the user cancels: it never runs the action.
+  const cancelled = () => { asked++; };
+  assert.equal(reopenSheet(draft(), ["o0"], cancelled, open), "asked");
+  assert.equal(asked, 1);
+  assert.equal(held.opened.length, 0, "no sheet was reopened");
+  assert.equal(held.seed, null, "the draft is not held while the question is open, nor after it was cancelled");
+  // The next "+" opens a create sheet: it must start empty.
+  assert.equal(sheetSeed(held.seed, "create"), null);
+});
+
+test("restore: while the visit question is open nothing is held; once the user continues, the draft seeds that sheet only", () => {
+  const { held, open } = screen();
+  let go: (() => void) | null = null;
+  const gate = (action: () => void) => { go = action; };
+  const d = draft({ x: 0.4, y: 0.6 });
+  assert.equal(reopenSheet(d, [], gate, open), "asked");
+  assert.equal(held.seed, null, "pending: nothing seeds a sheet yet");
+  assert.equal(sheetSeed(held.seed, "create"), null);
+  go!(); // "Continuar" / the visit was started
+  assert.equal(held.opened.length, 1);
+  assert.deepEqual(held.opened[0], { sheet: "create", selectedId: null, seed: d });
+  assert.equal(sheetSeed(held.seed, "create"), d, "the reopened create sheet gets its input and photos");
+  assert.equal(sheetSeed(held.seed, "edit"), null, "an edit sheet is never seeded by a create draft");
+});
+
+test("restore: an edit draft reopens at once, without the visit question; a pin that is gone drops the draft", () => {
+  const edit = draft({ mode: "edit", observationId: "o1" });
+  let asked = 0;
+  const gate = () => { asked++; };
+  const a = screen();
+  assert.equal(reopenSheet(edit, ["o1"], gate, a.open), "opened");
+  assert.equal(asked, 0, "an edit saves into no visit: no question");
+  assert.deepEqual(a.held.opened[0], { sheet: "edit", selectedId: "o1", seed: edit });
+  assert.equal(sheetSeed(a.held.seed, "edit"), edit);
+  assert.equal(sheetSeed(a.held.seed, "create"), null);
+  const b = screen();
+  assert.equal(reopenSheet(edit, ["o0"], gate, b.open), "dropped");
+  assert.equal(asked, 0);
+  assert.equal(b.held.opened.length, 0);
+  assert.equal(b.held.seed, null);
 });
 
 test("recovery: a plugin that never answers cannot block startup; recovery is skipped, the draft stays stored", async () => {

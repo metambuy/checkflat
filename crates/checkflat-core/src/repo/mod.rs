@@ -6,3 +6,4 @@ pub mod projects;
 pub mod sequences;
 pub mod settings;
 pub mod tiles;
+pub mod visits;

@@ -114,6 +114,7 @@ pub async fn generate_report(
         name: reports::display_name(&source.project.name, &source.fraction_names, &source.clock.iso_date(&source.created_at), lang.code()),
         lang: lang.code().to_string(),
         fractions: source.fractions.clone(),
+        visit: source.report_visit(),
         pages: 0,
         created_at: source.created_at.clone(),
     };

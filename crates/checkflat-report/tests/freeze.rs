@@ -100,7 +100,7 @@ fn printed_refs_survive_a_later_delete_and_the_reports_delete() {
     assert_eq!(printed.iter().map(|(_, r)| r.as_str()).collect::<Vec<_>>(), ["LAM-A-01", "LAM-A-02"]);
 
     // The report is stored, then deleted from the history.
-    let new = NewReport { name: "Obra - A - 2026-12-14 - PT.pdf".into(), lang: "pt".into(), fractions: Some(vec!["A".into()]), pages: 1, created_at: src.created_at.clone() };
+    let new = NewReport { name: "Obra - A - 2026-12-14 - PT.pdf".into(), lang: "pt".into(), fractions: Some(vec!["A".into()]), visit: None, pages: 1, created_at: src.created_at.clone() };
     let (_, meta) = reports::write_report(data, &pid, &clock::now_compact(), b"%PDF-1.7\n%stub\n", new).unwrap();
     reports::delete(data, &data.join("share"), &pid, &meta.id).unwrap();
     assert!(reports::list(data, &pid).unwrap().is_empty());

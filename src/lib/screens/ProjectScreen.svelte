@@ -8,6 +8,7 @@
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
   import ReportCard from "../report/ReportCard.svelte";
+  import VisitCard from "../visit/VisitCard.svelte";
   import FractionsCard from "./FractionsCard.svelte";
   import ImportPlanDialog from "./ImportPlanDialog.svelte";
 
@@ -94,6 +95,8 @@
         />
       </label>
     </header>
+
+    <VisitCard projectId={id} onerror={(e) => (error = e)} />
 
     <FractionsCard projectId={id} onerror={(e) => (error = e)} />
 

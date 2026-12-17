@@ -89,3 +89,28 @@ pub fn insert_photo(conn: &Connection, id: &str, observation_id: &str, visit_id:
 pub fn count(conn: &Connection, table: &str) -> i64 {
     conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
 }
+
+/// Starts a visit for the project when none is open: saving an observation needs one (D-032).
+pub fn ensure_visit(conn: &Connection, project_id: &str) {
+    use checkflat_core::repo::visits;
+    if visits::open_for(conn, project_id).unwrap().is_none() {
+        visits::start(conn, project_id, "2026-12-16", "").unwrap();
+    }
+}
+
+/// `observations::create_observation` after making sure the plan's project has an open visit.
+#[allow(clippy::too_many_arguments)]
+pub fn create_observation(
+    conn: &Connection,
+    data: &Path,
+    plan_id: &str,
+    x: f64,
+    y: f64,
+    fraction: &str,
+    description: &str,
+    photos: &[PhotoInput],
+) -> checkflat_core::Result<checkflat_core::models::Observation> {
+    let plan = checkflat_core::repo::plans::get(conn, plan_id)?;
+    ensure_visit(conn, &plan.project_id);
+    checkflat_core::repo::observations::create_observation(conn, data, plan_id, x, y, fraction, description, photos)
+}

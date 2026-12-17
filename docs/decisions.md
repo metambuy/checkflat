@@ -1107,3 +1107,119 @@ Items 3 and 5 are races, covered by the unit tests only.
 **P30 result (Martín, 2026-12-15): all seven items passed** on the final build, CI run 100 (head `7ffba35`, green on all three jobs, APK 38,830,378 B). The commit that adds this result changes docs only.
 
 **Open after 7b.** The Windows results (D-029's checklist, items 17–18 included), pending the preview. **Sprint 8:** the must-fix in finding 8 above.
+
+## D-032: Sprint 7c, migration 4: visits, follow-ups, closed observations in the report (2026-12-16)
+**Context.** Sprint 7c of `docs/sprint-7-plan.md` (Part 7c, approved 2026-12-16). The v1 schema already had `visit`, `observation.created_visit_id` / `resolved_visit_id` / `resolved_at` and `photo.visit_id`, all unused. Branch `sprint-7c`, PR #14. The PR has a database migration, so it gets a super review before the merge, run by Martín.
+
+**Martín's addition at approval: the visit gate.** When the open visit's date is not today, "+" and Resolver ask "Continuar a Visita N (dd.mm) ou terminar e iniciar nova?" (EN/PT).
+- **Reading that was built, to confirm.** The question is asked on the first "+" or Resolver of that visit in this run of the app. After "Continuar" it is not asked again for that visit until the app restarts (a set in memory, `visit/gate.ts`). Otherwise 50 observations in one visit would mean 50 questions.
+- No open visit: the start dialog opens first, then the action goes on.
+- An open visit dated today: no question.
+- "Terminar e iniciar nova" opens the start dialog (date today) and says the old visit ends. The old visit is closed only when the new one is saved, so Cancelar at that dialog changes nothing.
+- Reabrir is not gated: it is only possible in the visit that resolved the observation, which the user already continued.
+
+**What this replaces or adds.**
+- D-031's "closed observations will freeze too" is built: the closed section is read by the same `collect`.
+- The plan's "+" in the selected pin's bar is gone for the pins that have Resolver or Reabrir: with a pin selected, **Fechar (×) then "+"** adds a new one. A pin resolved in an earlier visit has no button there.
+
+**Outcome.**
+- **Migration 4** (`migrations::SQL_V4`), additive SQL in one transaction, no `foreign_key_check()` (a v3 file with an old dangling row must still start):
+  - `visit` gets `number` (NOT NULL DEFAULT 0) and `closed_at`.
+  - Projects with observations that have no visit get one **implicit Visita**, created through a temp table. Its date is the UTC day of their first observation and its `created_at` is that observation's. It has no attendees and `report_lang` 'en'.
+  - **Only NULLs are filled:** `observation.created_visit_id` and `photo.visit_id` of the photos of those observations. A value that was set is never touched.
+  - Every visit (a pre-existing one too) is numbered per project by `(created_at, id)` and **closed**. Nothing is left open, so the first "+" after the update asks to start a visit.
+  - Two unique indexes: `(project_id, number)` and a partial one `(project_id) WHERE closed_at IS NULL`, so "one open visit per project" is the database's rule and not only the code's.
+  - D-008's backup fires unchanged and writes `checkflat.db.bak-v3`.
+  - Why a real row and not "NULL means visit 1": every query, the report and the Sprint 8 archive would otherwise carry that special case for good.
+- **Core** (`repo::visits`, `repo::observations`):
+  - `start`, `update`, `close` (idempotent), `discard` (only an open visit with nothing created, resolved or photographed in it: `visit_in_use`), `current` (the open one, else the latest), `status` (carried / new / resolved here / open in total).
+  - `create_observation` needs an open visit (`no_open_visit`) and records it, and each photo records it too. `update_observation` gives photos added in an edit the open visit, or none when none is open.
+  - `resolve` stores the visit and the time, is idempotent, and may happen in the visit that created the observation. `reopen` works only in the visit that resolved it (`reopen_other_visit`: a problem that comes back is a new observation).
+  - Carry-over is derived (open and created earlier), so ending a visit has no "pass on" action.
+  - `fractions::summary` counts `closed` and keeps a fraction that has only closed observations.
+- **Report.**
+  - `collect` reads the visit and the closed observations (same selection and order as the open ones), and freezes the sequences of both in the one transaction.
+  - The cover says "Visita N · date", the attendees only when filled, and "Fechadas nesta visita (n)" with a line for each. The closed section ("Observações fechadas (n)") follows the open ones: reference, plan, description, "Aberta na Visita 1 · date · Fechada na Visita 2 · date". It is text only, so it adds no image work however many there are.
+  - `ReportMeta.visit` is optional (`#[serde(default)]`) and `META_VERSION` stays 2, so a report made by 7b lists as before. The history row names the visit.
+- **UI** (EN/PT):
+  - Project screen: a visit card (start, edit, end with "the N open ones pass on", cancel while nothing is recorded) above Frações.
+  - List: status chips Em aberto / Resolvidas / Novas nesta visita (with counts, wrapping) beside the fraction chips; a 44 px Resolver / Reabrir button on each row; thumbnails are asked for only for the rows shown.
+  - Plan: green resolved pins under the open ones; Resolver / Reabrir in the pin bar; a "resolvida" tag.
+  - Fractions card and report card count "n em aberto · m fechadas".
+- **Errors:** `no_open_visit`, `visit_open`, `visit_in_use`, `reopen_other_visit`, with texts in both languages (`errors.test.ts` scans every code the backend can send).
+- **Tests: Rust 214 (191 on `main`), frontend 191 (176).** `pnpm check`, `cargo test --workspace --all-features` and clippy `-D warnings` clean.
+  - `tests/migrations.rs`:
+    - a real v3 file (migrations 1–3) with data that looks like the client's: UUIDs, Portuguese text, a pre-existing visit, observations at midnight on both sides of a day, both numbering scopes with gaps, report and migration freeze rows, an annotated photo, an empty project, a code the fraction list lacks;
+    - every column of every table unchanged except the NULLs filled;
+    - the `.bak-v3` contents and no `.bak-v4`;
+    - a failure at the first statement and one after the backfill both leave v3 with every row (and no temp table);
+    - the v1 and v2 fixtures and the dangling-row test now end at v4 (`LATEST_VERSION`);
+    - an ignored harness that runs the real migration on a copy of any v3 file (`CHECKFLAT_DB_COPY`).
+  - `tests/visits.rs` (core): numbering and the one open visit, date and attendee checks, the open-visit rule with its photos, resolve/reopen across visits, carry-over across three visits, discard, renumbering with a resolved observation, the closed counts, project delete.
+  - `tests/closed.rs` (report): the closed section and its order, the cover and its list, attendees only when filled, no images for closed observations, a selection and a closed-only fraction freezing, no visit, and the history with old metadata.
+  - Frontend: the visit gate (`visit/gate.test.ts`), the status filters, the row action and the route memory (`list/rows.test.ts`), the closed count (`selection.test.ts`).
+- **Mutation-checked** (each fails a test): closed observations left out of the freeze; the backfill overwriting values that are set; no open-visit check on create; reopen allowed in a later visit; the cover listing every closed observation; the gate asking for a visit of today.
+- **Real data.** The migration was run on a copy of the emulator's 7b database (6 projects, 61 observations, 6 freezes): 4 visits, every observation and every other table unchanged, 4 ms.
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-16).** The 7b data was backed up first (a tar of `projects/`, `checkflat.db` and `checkflat.db.bak-v2`, kept outside the repository). The app was driven by DevTools over the WebView socket (clicks, and `invoke` to create test data from the app's own plan and photo files). Screenshots were taken with `adb exec-out screencap` of the emulator only. The P30 was not attached.
+- **E1, 7b → 7c upgrade: passed.**
+  - `adb install -r` over the 7b app: `user_version` 4, four Visita 1 rows, all closed, no observation without a visit, `.bak-v3` is a v3 file with 61 observations and no visit, and `.bak-v2` is still there.
+  - Refs unchanged; the five reports of earlier sprints still list (no visit in their row).
+  - Projects with no observation got no visit.
+- **E2, Visita 2: passed.**
+  - Started with attendees "Eng. Silva e o empreiteiro" (2 carried over); resolved two from the list; reopened one; added one (`create_observation`, in the open visit).
+  - The report's cover: "Visita 2 · 16.12.2026", the attendees, "Fechadas nesta visita (1)". The two open ones have their pages; page 4 is the text-only closed section. History: "· Visita 2 · Todas · PT · 4 páginas". The card said "2 em aberto · 1 fechadas".
+- **E3, Visita 3: passed.**
+  - End Visita 2: "As 2 observações ainda em aberto passam para a próxima visita."
+  - Visita 3 without attendees: no "Participantes" on the cover, and only the observation closed in Visita 3 on it. The closed section holds both, each with where it was opened and closed.
+  - The observation resolved in Visita 2 has no Reabrir.
+- **E4, a fraction with only closed observations: passed.** Report on A (0 em aberto · 2 fechadas): "Sem observações em aberto." and the closed section, 2 pages. `sequence_freeze` has `''` and `A`.
+- **E5, kills: passed.**
+  - Force-stop mid-visit: `integrity_check` ok, version 4, Visita 3 still open and the only open visit.
+  - Force-stop with the new-observation sheet open and text typed: the sheet came back with its text while the visit was open. Discarded, nothing saved.
+- **E6, 360 px, large font, EN/PT: passed.**
+  - Density 480 (360 CSS px) for everything. Font scale 1.5 in English: the visit card, the list (the three status chips wrap and none is cut; a clipped third chip and a missing space before "·" in the row's plan line were found in the first emulator run and fixed), the gate dialog (three stacked buttons) and the selected pin's bar (ref, "Resolved" tag and five buttons on one row). Portuguese at font scale 1: the screens and dialogs of E2 to E5, E7 and E8.
+  - **The date field** is the system's `<input type="date">`: on this English-locale emulator it shows MM/DD/YYYY, on a Portuguese phone dd/mm/aaaa. The value stored is always `yyyy-mm-dd`.
+  - Seen and left as it is: at font scale 1.5 the labels "A-02" and "A-03" on the green pins are wider than the pin's circle.
+- **E7, delete in a provisional sequence with a resolved observation: passed.** `E7-01` deleted with `E7-02` resolved and `E7-03` open: the question says "as 2 observações seguintes recuam um número (E7-02 passa a E7-01…)", the resolved one became `E7-01` and stayed resolved and green, the other `E7-02`, the counter is 3, no freeze row.
+- **E8, the visit gate: passed.**
+  - Visita 3 dated 15.12 (edited from today): "+" on the plan asks "Continuar a Visita 3 (15.12) ou terminar e iniciar nova?".
+  - Cancelar: nothing changed. Continuar a Visita 3: add mode starts. "+" again: no question.
+  - After an app restart: Resolver in the list asks again. "Terminar e iniciar nova": the start dialog says Visita 3 ends and proposes today. Cancelar there left Visita 3 open. Iniciar closed Visita 3, started Visita 4 dated 16.12.2026 and resolved the observation in it.
+  - An open visit dated today asked nothing in E2, E3 and E5.
+- The 7b data on the emulator now also holds this run's test visits, reports and the project "Sprint 7c E7".
+
+**Super review (Martín ran `/ultrareview` on PR #14, 2026-12-16): eight findings, all checked against the code and the emulator; every one was accurate.** Fixed in the next commit:
+- **A restored create sheet skipped the gate (normal).** A draft stored by the 7b app (kill with the sheet open) came back after the update with no open visit (migration 4 closes them all), so Save failed with `no_open_visit` and leaving the plan cleared the draft. `restoreSheet` now goes through `visitGate.run`: the start dialog first, then the sheet with its text. If the user cancels the gate the draft stays stored. An edit sheet needs no visit and is not gated.
+- **A long closed description was clipped (normal).** The closed entries were an unbreakable block, so a description taller than a page ran off it. They now use `keep` like the open ones: kept on one page unless taller than `KEEP_MAX`. Test `a_closed_description_longer_than_a_page_flows_over_the_next_pages` (150 lines); with the old block it fails (everything on one page).
+- **A visit just started with another date was questioned at the next "+" (nit).** Starting a visit now remembers it as continued (`VisitStartDialog`), whether from the gate or from the card. Editing the date of a visit later is another matter: E8 still asks.
+- **Discarding a visit that a report names (nit).** `discard_unreported` (core, used by `discard_visit`) also refuses with `visit_in_use` when a report of the project records that visit, since a new visit would take its number again and two printed reports would say "Visita N" for different visits. The text of `visit_in_use` now says "observações, fotos ou um relatório". A report deleted from the history frees the visit again. Test `a_visit_that_a_report_names_cannot_be_discarded`.
+- **"Terminar e iniciar nova" was two calls (nit).** `start_visit` takes an optional `replacing`: the old visit is ended and the new one started in one transaction (`visits::start_replacing`), so a failed start leaves the old visit open. A visit of another project named in `replacing` ends nothing. Test `starting_a_visit_can_end_the_open_one_in_the_same_step`. `close_visit` stays for the visit card.
+- **Portuguese "1 fechadas" (nit).** `observations.open_closed_one` ("… · 1 fechada") is used when there is exactly one closed observation, in the Fractions card and the report card; the unused `observations.closed_only` key is gone.
+- **Dead surface (nit).** `ObservationRow.createdVisitNumber` and the `list_visits` command with its `api.listVisits` were read by nothing and are removed (`visits::list` stays in the core: the report and the list use it).
+- Checked again on the emulator (debug build, 360 px): the restore through the gate with its text (a draft typed, the app killed, the visit ended behind it, relaunch); a visit started with 15.12 through the gate, a second "+" with no question, and the question back after an app restart; "Terminar e iniciar nova" ending Visita 5 and starting Visita 6; "Anular" refused for an empty Visita 6 that a report names, and allowed for an empty one that none does; "0 em aberto · 1 fechada" and "· 2 fechadas" on the Fractions card. The long closed description is covered by the test above, not by the emulator.
+- Gates after the fixes: `pnpm check` clean, frontend 188, Rust 214, clippy `-D warnings` clean.
+
+**P30 result (Martín, 2026-12-16): all seven items passed**, on the latest build of the PR when he tested it: CI run 108 (head `0bea38c`, with the review's fixes, green on all three jobs). Reported by Martín as items 1 to 7 with no further detail, so the items are not named here; the plan's scope for the P30 was E1–E3, E6, E8 and the full report's time (Part 7c, section 7). **Report time: about 2 seconds** (item 4, as Martín reported it). **Correction (Martín, 2026-12-17): that report was a small test project with only a few photos.** It was not "Perf A1 4a" (56 observations, 166 photos, 85 pages, ≈ 21 s on the P30 since D-029) and it is not comparable with the ≈ 21 s expected for the full report, so it says nothing about the report's time at full size. **The 7c P30 did not measure the full report's time**; the P30 re-measure planned in Sprint 7d (plan §4) is where it gets measured. The commits that record this result and its correction change docs only.
+
+**Client answers (2026-12-17, relayed by Martín)** to the questions of `docs/sprint-7-plan.md` section 9, recorded in the plan's section 0:
+1. **No building has been visited more than once with the app yet, so one "Visita 1" per project is correct.** Question 1, which had to be settled before the merge, is settled; the migration stays as built.
+2. **Closed observations in the report: the client wants the plan crop (still no photos).** The default was text only, which is what PR #14 builds. The crop is **Sprint 7d**.
+3. **A closed problem that comes back: reopen it with the same number, also in a later visit.** The default was "a new observation, and Reabrir only in the visit that resolved it", which is what PR #14 builds (and what this record says above). Reopening in a later visit is **Sprint 7d**.
+4. **The limit of 3 photos is enough.** The default holds.
+5. **Closed observations on the plan: not answered.** The default holds (visible, in green); the question is asked again.
+6. **The cover shows the visit date and the report date, as built.** The default holds.
+
+**What this changes.** PR #14 stays as built: answers 1, 4 and 6 confirm the defaults and 5 keeps one. Answers 2 and 3 are not built in 7c; they go to Sprint 7d (plan section 4): **(a)** the closed section with the plan crop, with a P30 re-measure of the report's memory and time; **(b)** reopen in a later visit keeping the number, carried as open again, with the history of the earlier resolution (visit and date) kept or stated. Until 7d, D-032's rules above stand: the closed section is text only, and Reabrir works only in the visit that resolved the observation.
+
+**Code review of `0bea38c` (`/code-review`, medium, 2026-12-17).** Five findings, each checked against the code before anything was changed; Martín chose which to fix.
+- **1. A cancelled visit question left the recovered draft in memory (fixed, `85f82af`).** `PlanScreen` held `restoredDraft` from the moment it opened, while `restoreSheet` reopened the sheet only after the gate answered. Cancelling the question left it set, so the next "+" (plan tap, Seguinte) opened a create sheet seeded with the old text and photos. **Reproduced on the emulator on the build before the fix** (draft typed, app killed, relaunch, Cancelar, "+", Continuar, tap, Seguinte: the new sheet held the old text). Fix: `reopenSheet` (`sheet/draft.ts`) hands the draft over only inside its `open` callback, after the gate lets the action run; `restoredDraft` starts null; `sheetSeed` gives a sheet the draft only for its own mode. A cancel does not touch the stored draft, which stays for the next start (the input of a new sheet replaces it, as any sheet's does). Tests in `sheet/draft.test.ts`: a cancelled question leaves nothing to seed the next "+"; nothing is held while the question is open, and after "Continuar" the draft seeds that sheet only; an edit draft opens at once without the question, and a pin that is gone drops the draft. With the draft handed over before the gate answers (mutation) the first two fail. The screen's wiring has no test (the suite has no component tests), so it was **checked on the emulator on the fixed build** with the same steps: the new sheet is empty and the stored draft was still in the database after the cancel; after a kill, a relaunch and "Continuar", the sheet comes back with its text. Only the "continue or end it" question was cancelled there; the start dialog's Cancelar leaves through the same code.
+- **2. Restore overwriting state while the question is open (nit, left).** The question is a modal dialog over the plan, so another pin cannot be tapped while it is open; only the few milliseconds in which the visit is read are exposed.
+- **3. The reported-visit check against a report being written (nit, backlog).** See below. The review's remark that a failing `reports::list` blocks the discard does not hold: it skips unreadable entries and fails only on an invalid project id.
+- **4. "Terminar e iniciar nova" closes an empty visit instead of discarding it (not a defect, left).** The old two-call path did the same, and an ended visit stays in the history by the rule approved in the plan. The remark that the replaced visit may not be the project's open one does not hold: the update is limited to the project's open visit.
+- **5. The `closed === 1` choice sits in two components, and the English text of `observations.open_closed_one` equals `open_closed` (nit, left).** Only Portuguese needs the split.
+- Gates after the fix: `pnpm check` clean, frontend 191 (three new), Rust unchanged at 214 (no Rust file changed).
+
+**Backlog (from finding 3).** `visits::discard_unreported` reads the project's report history, which is files, before it deletes the visit. A report still being written when the visit is cancelled is not seen: it could name a visit that no longer exists, and the next visit would take its number again, which is what the check is there to prevent. The window is a visit cancelled during a report run. Closing it needs a lock shared by report generation and `discard_visit` (or refusing the discard while a report runs); it cannot go inside the SQL transaction, because reports are files. Not built, and not in Sprint 7d unless asked.
+
+**Pending.** The Windows installer is CI only, pending the preview. Client question 5 is open (the default stays).

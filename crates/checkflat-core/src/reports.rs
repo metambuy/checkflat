@@ -46,10 +46,25 @@ pub struct ReportMeta {
     /// The fractions the report includes, canonical codes with `""` for observations without a
     /// fraction; `None` = all of them (D-030).
     pub fractions: Option<Vec<String>>,
+    /// The visit the report was made in (D-032), `None` for a report made before visits or in a
+    /// project with none. Added without a new `v`: a reader of version 2 ignores the field, and a
+    /// file without it reads as `None`, so no existing report disappears from the history.
+    #[serde(default)]
+    pub visit: Option<ReportVisit>,
     pub pages: usize,
     pub bytes: u64,
     /// UTC RFC 3339: when the report was generated; its cover date is this instant's local date.
     pub created_at: String,
+}
+
+/// The visit a report names on its cover: what the history shows ("Visita 2").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportVisit {
+    pub id: String,
+    pub number: i64,
+    /// `yyyy-mm-dd`, the visit's own date.
+    pub date: String,
 }
 
 /// The 6a/6b metadata, one per project. Read only to convert it ([`sweep_orphans`]).
@@ -71,6 +86,7 @@ pub struct NewReport {
     pub name: String,
     pub lang: String,
     pub fractions: Option<Vec<String>>,
+    pub visit: Option<ReportVisit>,
     pub pages: usize,
     pub created_at: String,
 }
@@ -267,6 +283,7 @@ pub fn write_report(data_dir: &Path, project_id: &str, stamp: &str, pdf: &[u8], 
         name: new.name,
         lang: new.lang,
         fractions: new.fractions,
+        visit: new.visit,
         pages: new.pages,
         bytes: pdf.len() as u64,
         created_at: new.created_at,
@@ -592,6 +609,7 @@ fn convert_legacy(root: &Path, project_id: &str, warnings: &mut Vec<String>) -> 
         name: m.name,
         lang: m.lang,
         fractions: None,
+        visit: None,
         pages: m.pages,
         bytes: m.bytes,
         created_at: m.created_at,
@@ -703,7 +721,7 @@ mod tests {
     const S3: &str = "20261012T120000000Z";
 
     fn new_report(name: &str) -> NewReport {
-        NewReport { name: name.into(), lang: "pt".into(), fractions: None, pages: 3, created_at: "2026-10-22T10:00:00.000Z".into() }
+        NewReport { name: name.into(), lang: "pt".into(), fractions: None, visit: None, pages: 3, created_at: "2026-10-22T10:00:00.000Z".into() }
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -1414,11 +1432,11 @@ mod tests {
             std::fs::write(r.join(name), b"x").unwrap();
         }
         // The metadata without its PDF must be readable to be judged an orphan.
-        let lost = ReportMeta { v: 2, id: "20261012T140000000Z".into(), file: format!("{p}-20261012T140000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, bytes: 4, created_at: "x".into() };
+        let lost = ReportMeta { v: 2, id: "20261012T140000000Z".into(), file: format!("{p}-20261012T140000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 4, created_at: "x".into() };
         std::fs::write(r.join(&leftovers[3]), serde_json::to_vec(&lost).unwrap()).unwrap();
         // Metadata whose PDF has another size is a leftover too (a torn write).
         std::fs::write(r.join(format!("{p}-20261012T150000000Z.pdf")), b"%PDF").unwrap();
-        let torn = ReportMeta { v: 2, id: "20261012T150000000Z".into(), file: format!("{p}-20261012T150000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, pages: 1, bytes: 99, created_at: "x".into() };
+        let torn = ReportMeta { v: 2, id: "20261012T150000000Z".into(), file: format!("{p}-20261012T150000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 99, created_at: "x".into() };
         std::fs::write(r.join(format!("{p}-20261012T150000000Z.json")), serde_json::to_vec(&torn).unwrap()).unwrap();
         std::fs::write(r.join(format!("{p}-notes.txt")), b"not a report").unwrap();
 

@@ -6,10 +6,12 @@
   // its description and photos (update_observation). "Move" on a selected pin makes it the draft:
   // drag it (or tap the plan), Confirm saves the new place, Cancel/Back leaves it where it was;
   // stored pins never move otherwise (D-027). Arriving from the observation list (`focusId`)
-  // selects and centres that pin. The tile pyramid is generated here, in the foreground, the first
+  // selects and centres that pin. Since Sprint 7c (D-032) "+" and Resolve first go through the visit
+  // gate (no open visit: start one; the open visit is not today's: ask), a selected pin has Resolve
+  // (Reopen in the visit that resolved it) in the place "+" had, and resolved pins are green. The tile pyramid is generated here, in the foreground, the first
   // time the plan is opened (D-014).
   import { onMount, untrack } from "svelte";
-  import { api, asAppError, type AppError, type DeleteEffect, type Observation, type Plan, type TileInfo, type TileManifest } from "../api";
+  import { api, asAppError, type AppError, type DeleteEffect, type Observation, type Plan, type TileInfo, type TileManifest, type VisitStatus } from "../api";
   import { t } from "../i18n.svelte";
   import { back, go, setBackHandler } from "../nav.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
@@ -23,10 +25,11 @@
   import KeepRefs from "../components/KeepRefs.svelte";
   import { askDelete, deletePinThenRefresh, nothingStarted } from "../viewer/deletePin";
   import { stageView } from "../viewer/manifest";
-  import { listRoute } from "../list/rows";
+  import { listRoute, rowAction } from "../list/rows";
   import Icon from "../components/Icon.svelte";
+  import VisitGate from "../visit/VisitGate.svelte";
   import { devlog } from "../devlog";
-  import { createDraftSaver, DRAFT_KEY, restoreTarget, type SheetDraft, type SheetState } from "../sheet/draft";
+  import { createDraftSaver, DRAFT_KEY, reopenSheet, sheetSeed, type SheetDraft, type SheetState } from "../sheet/draft";
   import { discardMessageKey, sheetIsDirty } from "../sheet/discard";
   import { saveThenRefresh } from "../sheet/flow";
 
@@ -35,8 +38,10 @@
   let { projectId, planId, recovered = null, focusId = null }: { projectId: string; planId: string; recovered?: SheetDraft | null; focusId?: string | null } = $props();
   // The input of an open sheet is kept stored (SQLite) until the sheet closes, so it survives Android
   // killing the app, e.g. behind the camera (sheet/draft.ts).
-  // Seeds the first sheet only; closing it (save, cancel, Back) ends the restore.
-  let restoredDraft = $state<SheetDraft | null>(untrack(() => recovered));
+  // Seeds the first sheet only; closing it (save, cancel, Back) ends the restore. Set only when the
+  // sheet is actually reopened (`restoreSheet`), never while a visit question is still pending: a
+  // cancelled question must leave nothing behind that a later "+" could pick up.
+  let restoredDraft = $state<SheetDraft | null>(null);
   const saver = createDraftSaver((raw) => api.setSetting(DRAFT_KEY, raw), 400, (e) => console.warn("[draft] could not store the sheet draft", e));
 
   let plan = $state<Plan | null>(null);
@@ -59,6 +64,9 @@
   let confirmDiscard = $state(false);
   let sheetInput: SheetState | null = null;
   let viewer = $state<PlanViewer | null>(null);
+  let visitGate = $state<VisitGate | null>(null);
+  let vstatus = $state<VisitStatus | null>(null);
+  let toggling = $state(false);
   // Read once: the pin a tap in the observation list asked for, selected and centred when the
   // viewer is up and has a size (the effect below). Not state: only that effect uses it.
   let pendingFocus: string | null = untrack(() => focusId);
@@ -69,6 +77,9 @@
   const opened = performance.now();
 
   const selected = $derived(pins.find((p) => p.id === selectedId) ?? null);
+  /** The open visit: a pin resolved in it can be reopened; one resolved earlier cannot (D-032). */
+  const openVisitId = $derived(vstatus?.visit && vstatus.visit.closedAt === null ? vstatus.visit.id : null);
+  const selectedAction = $derived(selected ? rowAction(selected, openVisitId) : "none");
   // Move mode: the pin being moved is the viewer's draft, so it is not drawn at its old place too.
   const moved = $derived(ds.moving ? (pins.find((p) => p.id === ds.moving) ?? null) : null);
   const shownPins = $derived(ds.moving ? pins.filter((p) => p.id !== ds.moving) : pins);
@@ -116,7 +127,7 @@
     });
     (async () => {
       try {
-        [plan, pins, info] = await Promise.all([api.getPlan(planId), api.listPins(planId), api.planTilesInfo(planId)]);
+        [plan, pins, info, vstatus] = await Promise.all([api.getPlan(planId), api.listPins(planId), api.planTilesInfo(planId), api.getVisitStatus(projectId)]);
         // Never a manifest from other generator settings: prepare() clears that cache first, and
         // the viewer then gets the new levels as they complete.
         if (viewable(info.manifest)) manifest = info.manifest;
@@ -144,23 +155,62 @@
 
   /** The sheet that was open when the app was killed comes back with its input and photos. */
   function restoreSheet(d: SheetDraft) {
-    const target = restoreTarget(d, pins.map((p) => p.id));
-    if (!target) {
-      // Nothing to reopen it on: drop it, so it can never seed another observation's sheet.
-      restoredDraft = null;
-      void saver.clear();
-    } else if (target.sheet === "create") {
-      setDraft({ ...noDraft, draft: { x: d.x, y: d.y } });
-      sheet = "create";
-    } else {
-      selectedId = target.selectedId;
-      sheet = "edit";
-    }
+    // A create sheet saves into a visit, and an update from 7b has none (migration 4 closes them
+    // all): it goes through the gate, like "+". If the user cancels the question the draft stays
+    // stored for the next start and nothing here keeps it (`reopenSheet`).
+    const how = reopenSheet(
+      d,
+      pins.map((p) => p.id),
+      (go) => (visitGate ? void visitGate.run(go) : go()),
+      (r) => {
+        if (r.sheet === "create") {
+          setDraft({ ...noDraft, draft: { x: r.seed.x, y: r.seed.y } });
+        } else {
+          selectedId = r.selectedId;
+        }
+        restoredDraft = r.seed;
+        sheet = r.sheet;
+      },
+    );
+    // Nothing to reopen it on: drop it, so it can never seed another observation's sheet.
+    if (how === "dropped") void saver.clear();
   }
 
   function startAdd() {
     selectedId = null;
     setDraft(startAdding(ds));
+  }
+
+  /** "+": through the visit gate, since a new observation needs a visit to be saved in. */
+  function addPin() {
+    void visitGate?.run(startAdd);
+  }
+
+  async function refreshVisit() {
+    try {
+      vstatus = await api.getVisitStatus(projectId);
+    } catch (e) {
+      error = asAppError(e);
+    }
+  }
+
+  /** Resolve (through the gate) or Reopen the selected pin; the saved pin replaces it in the list. */
+  async function toggleResolved(action: "resolve" | "reopen") {
+    const pin = selected;
+    if (!pin || toggling) return;
+    toggling = true;
+    try {
+      const saved = await (action === "resolve" ? api.resolveObservation(pin.id) : api.reopenObservation(pin.id));
+      pins = pins.map((o) => (o.id === saved.id ? saved : o));
+    } catch (e) {
+      error = asAppError(e);
+    } finally {
+      toggling = false;
+      await refreshVisit();
+    }
+  }
+  function resolveTapped() {
+    void visitGate?.run(() => toggleResolved("resolve"));
   }
 
   /** Every change of the draft goes through here: a create sheet closes with its draft, wherever
@@ -389,16 +439,20 @@
             {:else if selected}
               <!-- The ref alone ("Pin" is in the title): a ref never breaks at its hyphen, and "Pin LAM-A-04"
                    plus the provisional tag would need three lines at 360 px, past the two this bar allows. -->
-              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}><span class="nb">{selected.ref}</span>{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</span>
+              <span class="grow hint" title={t("pin.label", { ref: selected.ref })}><span class="nb">{selected.ref}</span>{#if selected.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if selected.resolvedAt !== null}<span class="done">{t("observations.resolved")}</span>{/if}</span>
               <button class="icon" onclick={() => (sheet = "edit")} aria-label={t("pin.edit")} title={t("pin.edit")}><Icon name="edit" /></button>
               <button class="icon" onclick={startMove} aria-label={t("pin.move")} title={t("pin.move")}><Icon name="move" /></button>
               <button class="icon danger" onclick={() => selected && confirmDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
               <button class="icon" onclick={() => (selectedId = null)} aria-label={t("common.close")} title={t("common.close")}><Icon name="close" /></button>
-              <button class="primary add" onclick={startAdd} aria-label={t("pin.add")} title={t("pin.add")}>+</button>
+              {#if selectedAction === "resolve"}
+                <button class="icon primary" onclick={resolveTapped} disabled={toggling} aria-label={t("observations.resolve")} title={t("observations.resolve")}><Icon name="check" /></button>
+              {:else if selectedAction === "reopen"}
+                <button class="icon primary" onclick={() => toggleResolved("reopen")} disabled={toggling} aria-label={t("observations.reopen")} title={t("observations.reopen")}><Icon name="undo" /></button>
+              {/if}
             {:else}
               <span class="grow"></span>
               <button onclick={() => viewer?.fitView()}>{t("viewer.fit")}</button>
-              <button class="primary add" onclick={startAdd} aria-label={t("pin.add")} title={t("pin.add")}>+</button>
+              <button class="primary add" onclick={addPin} aria-label={t("pin.add")} title={t("pin.add")}>+</button>
             {/if}
           </div>
         {/if}
@@ -411,7 +465,7 @@
         {:else}
           <ul class="list">
             {#each pins as pin (pin.id)}
-              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}><KeepRefs text={t("pin.label", { ref: pin.ref })} refs={[pin.ref]} />{#if pin.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}</button></li>
+              <li><button class="pin-row" class:active={pin.id === selectedId} onclick={() => selectFromList(pin)} disabled={ds.moving !== null}><KeepRefs text={t("pin.label", { ref: pin.ref })} refs={[pin.ref]} />{#if pin.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if pin.resolvedAt !== null}<span class="done">{t("observations.resolved")}</span>{/if}</button></li>
             {/each}
           </ul>
         {/if}
@@ -420,10 +474,11 @@
   </div>
 
   {#if createShown}
-    <ObservationSheet {projectId} initial={restoredDraft?.mode === "create" ? restoredDraft : null} onstate={sheetState} saving={ds.saving} error={sheetError} locked={confirmDiscard} onsave={saveObservation} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
+    <ObservationSheet {projectId} initial={sheetSeed(restoredDraft, "create")} onstate={sheetState} saving={ds.saving} error={sheetError} locked={confirmDiscard} onsave={saveObservation} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
   {:else if sheet === "edit" && selected}
-    <ObservationSheet {projectId} observation={selected} initial={restoredDraft?.mode === "edit" ? restoredDraft : null} onstate={sheetState} saving={editSaving} error={sheetError} locked={confirmDiscard} onsave={saveEdit} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
+    <ObservationSheet {projectId} observation={selected} initial={sheetSeed(restoredDraft, "edit")} onstate={sheetState} saving={editSaving} error={sheetError} locked={confirmDiscard} onsave={saveEdit} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
   {/if}
+  <VisitGate bind:this={visitGate} {projectId} onerror={(e) => (error = e)} onchanged={() => void refreshVisit()} />
   <ConfirmDialog
     open={confirmDiscard}
     message={t(discardMessageKey(sheet === "edit" ? "edit" : "create"))}
@@ -465,6 +520,7 @@
     display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 12px calc(0.5rem + env(safe-area-inset-bottom));
     background: #fff; border-top: 1px solid #ddd;
   }
+  .done { margin-left: 0.4rem; font-size: 11px; padding: 0 7px; border-radius: 10px; background: #e3f1e4; color: #1b5e20; font-weight: 400; vertical-align: middle; }
   .add { min-width: 44px; font-size: 20px; font-weight: 700; line-height: 1; }
   /* The selected pin's bar: the label and five 44 px buttons on one row at 360 px; the label wraps to two lines at most. */
   .actions-bar.compact { gap: 0.25rem; }

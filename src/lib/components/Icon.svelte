@@ -11,6 +11,7 @@
     arrow: "M5 19L19 5 M9 5h10v10",
     freehand: "M3 17c3-9 5 3 8-2s5-7 10-5",
     undo: "M9 14L4 9l5-5 M4 9h11a5 5 0 0 1 0 10h-4",
+    check: "M20 6L9 17l-5-5",
   };
   export type IconName = keyof typeof PATHS;
 </script>

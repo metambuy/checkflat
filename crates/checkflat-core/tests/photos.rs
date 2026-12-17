@@ -66,7 +66,7 @@ fn setup(data: &Path) -> (Connection, Plan) {
 }
 
 fn save(conn: &Connection, data: &Path, plan: &Plan, photos: &[PhotoInput]) -> checkflat_core::Result<checkflat_core::models::Observation> {
-    observations::create_observation(conn, data, &plan.id, 0.5, 0.5, "", "d", photos)
+    common::create_observation(conn, data, &plan.id, 0.5, 0.5, "", "d", photos)
 }
 
 fn tmp_files(data: &Path) -> Vec<String> {
@@ -158,7 +158,8 @@ fn save_moves_the_photo_into_the_project_and_records_it() {
     for r in &rows {
         assert_eq!(r.file_path, paths::photo_file(&plan.project_id, &r.id));
         assert!(r.file_path.resolve(dir.path()).is_file());
-        assert!(r.visit_id.is_none());
+        assert_eq!(r.visit_id, obs.created_visit_id, "a photo records the visit it was taken in (D-032)");
+        assert!(r.visit_id.is_some());
         assert!(r.annotation_json.is_none(), "nothing drawn: NULL");
     }
     assert!(tmp_files(dir.path()).is_empty(), "staged files were moved, not copied");

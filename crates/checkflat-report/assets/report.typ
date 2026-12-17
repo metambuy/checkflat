@@ -28,8 +28,9 @@
 #set text(font: "Liberation Sans", size: 10.5pt, lang: data.lang, region: data.region)
 #set par(justify: true, leading: 0.65em)
 
-// ---- cover (provisional: no logo, no attendees yet); the fractions line says which apartments
-// the report covers (D-030) ----
+// ---- cover (provisional: no logo); the visit line and the attendees (only when someone is named)
+// say which visit it is (D-032); the fractions line says which apartments the report covers
+// (D-030); what this visit closed is listed under it ----
 #v(70mm)
 #text(size: 24pt, weight: "bold", fill: blue)[#data.title]
 #v(8mm)
@@ -42,9 +43,26 @@
 #text(size: 11pt)[#L.date: #data.date]
 #v(1mm)
 #text(size: 11pt)[#L.fractions: #data.fractions]
+#if data.visit != none [
+  #v(1mm)
+  #text(size: 11pt)[#data.visit.label]
+  #if data.visit.attendees != "" [
+    #v(1mm)
+    #text(size: 11pt)[#L.attendees: #data.visit.attendees]
+  ]
+]
 #if data.observations.len() == 0 [
   #v(12mm)
   #text(fill: luma(110))[#L.no_observations]
+]
+#if data.closed_here.len() > 0 [
+  #v(10mm)
+  #text(size: 12pt, weight: "bold")[#data.closed_here_title]
+  #v(2mm)
+  #set par(justify: false)
+  #for c in data.closed_here [
+    #block(spacing: 1.6mm)[#text(weight: "bold")[#c.ref] #h(2mm) #text(fill: luma(90))[#c.plan_title] #h(2mm) #c.text]
+  ]
 ]
 
 // ---- helpers ----
@@ -171,6 +189,37 @@
       ]
       #v(2mm)
       #photo_rows(o.photos)
+    ]
+  ]
+]
+
+// ---- the closed observations (client 2026-10-01, D-032): all of them since the project started,
+// after the open ones, text only: reference, plan, description, where it was opened and closed ----
+#if data.closed.len() > 0 [
+  #pagebreak(weak: true)
+  #text(size: 14pt, weight: "bold", fill: blue)[#data.closed_title]
+  #v(4mm)
+  #[
+    #set par(spacing: 0pt)
+    #set block(spacing: 0pt)
+    #for (k, c) in data.closed.enumerate() [
+      #if k > 0 { v(5mm) }
+      // Kept on one page unless taller than KEEP_MAX: a long description may run over a page.
+      #keep[
+        #rule
+        #v(3mm)
+        #grid(
+          columns: (1fr, auto),
+          align: (left + bottom, right + bottom),
+          column-gutter: 4mm,
+          text(weight: "bold")[#L.id: #c.ref],
+          text(size: 10pt, fill: luma(90))[#c.plan_title],
+        )
+        #v(2mm)
+        #text(hyphenate: true)[#c.description]
+        #v(2.5mm)
+        #text(size: 9pt, style: "italic", fill: luma(80))[#c.opened · #c.closed]
+      ]
     ]
   ]
 ]
