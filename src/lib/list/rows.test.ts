@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { descriptionStart, filterRows, fractionChips, listRoute, planFromList, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "./rows.ts";
+import { descriptionStart, filterRows, fractionChips, listRoute, planFromList, reopenedFrom, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "./rows.ts";
 
 const rows = [
   { id: "1", fraction: "A" },
@@ -115,12 +115,26 @@ test("the status and the fraction filters combine", () => {
   assert.deepEqual(filterRows(statusRows(rows, "resolved", "v2"), "B"), []);
 });
 
-test("Resolve while open; Reopen only for what the open visit resolved; nothing for an earlier visit's", () => {
+test("Resolve while open; Reopen at once for what the open visit resolved; with a question for an earlier visit's", () => {
   assert.equal(rowAction(obs("a", "v1", null), "v2"), "resolve");
   assert.equal(rowAction(obs("a", "v1", null), null), "resolve", "the gate then starts a visit");
   assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), "v2"), "reopen");
-  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), "v3"), "none", "resolved in an earlier visit: a problem that comes back is a new observation");
-  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), null), "none", "no open visit: nothing to reopen in");
+  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), "v3"), "reopen_earlier", "resolved in an earlier visit: the same number comes back, after a question (D-033)");
+  assert.equal(rowAction(obs("b", "v1", "2026-12-10T10:00:00.000Z", "v2"), null), "reopen_earlier", "no open visit: the gate starts one");
+});
+
+test("an observation a later visit reopened keeps the closing visit and is open everywhere", () => {
+  // Closed in v2, reopened in v3: no resolvedAt, resolvedVisitId still v2.
+  const reopened = { ...obs("r", "v1", null, "v2"), resolvedVisitNumber: 2, fraction: "A" };
+  const rows = [reopened, obs("a", "v1", null), obs("c", "v1", "2026-12-10T10:00:00.000Z", "v2")];
+  assert.deepEqual(statusRows(rows, "open", "v3").map((r) => r.id), ["r", "a"], "Em aberto");
+  assert.deepEqual(statusRows(rows, "resolved", "v3").map((r) => r.id), ["c"], "not under Resolvidas");
+  assert.deepEqual(statusCounts(rows, "v3"), { open: 2, resolved: 1, new: 0 });
+  assert.equal(rowAction(reopened, "v3"), "resolve", "it is open: Resolver, not Reabrir");
+  assert.equal(rowAction(reopened, "v2"), "resolve", "even while the visit that had closed it is the open one");
+  assert.equal(reopenedFrom(reopened), 2, "the row says where it had been closed");
+  assert.equal(reopenedFrom({ resolvedAt: "2026-12-10T10:00:00.000Z", resolvedVisitNumber: 2 }), null, "a closed one is not 'reopened'");
+  assert.equal(reopenedFrom({ resolvedAt: null, resolvedVisitNumber: null }), null);
 });
 
 test("the list route remembers the status through a plan and back", () => {

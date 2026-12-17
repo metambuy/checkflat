@@ -90,6 +90,10 @@ export interface Observation {
   description: string;
   createdVisitId: string | null;
   resolvedVisitId: string | null;
+  /** Number and date (`yyyy-mm-dd`) of the visit `resolvedVisitId`. With `resolvedAt` null they say where a reopened observation had been closed (D-033). */
+  resolvedVisitNumber: number | null;
+  resolvedVisitDate: string | null;
+  /** Closed or open is this alone: an observation a later visit reopened has no `resolvedAt` and keeps `resolvedVisitId`. */
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -117,8 +121,6 @@ export interface DeleteEffect {
  */
 export interface ObservationRow extends Observation {
   planTitle: string;
-  /** Number of the visit that resolved it (null: not resolved, or a visit that is gone). */
-  resolvedVisitNumber: number | null;
   photoId: string | null;
   thumbPath: string | null;
   thumbAnnotation: Annotation | null;
@@ -204,10 +206,12 @@ export interface ReportResult {
   report: ReportInfo;
   stats: {
     observations: number;
+    /** Closed observations printed with a plan crop (the closed section, D-033). */
+    closed: number;
     photos: number;
     /** Photos whose file could not be read; left out of the report. */
     skippedPhotos: number;
-    /** Observations without a plan snapshot (plan never prepared on this device). */
+    /** Observations, open or closed, without a plan snapshot (plan never prepared on this device). */
     withoutSnapshot: number;
     snapshotMs: number;
     photoMs: number;
@@ -344,7 +348,7 @@ export const api = {
   discardVisit: (id: string) => invoke<void>("discard_visit", { id }),
   /** Marks it resolved in the open visit (`no_open_visit` without one). */
   resolveObservation: (id: string) => invoke<Observation>("resolve_observation", { id }),
-  /** Opens it again, only in the visit that resolved it (`reopen_other_visit`). */
+  /** Opens it again with the same number, in the open visit (`no_open_visit` without one), whichever visit resolved it (D-033). */
   reopenObservation: (id: string) => invoke<Observation>("reopen_observation", { id }),
   /** The report run in progress, if any: a page reloaded during a run still sees it (D-029). */
   reportRunning: () => invoke<RunningReport | null>("report_running"),
@@ -358,7 +362,7 @@ export const api = {
   /** Android: sends the app to the background as Home does (Back on the Projects screen during a report run, D-029). */
   appToBackground: () => invoke<void>("app_to_background"),
   /** Debug builds only (the command does not exist in release builds, except local `dev-seed` ones): seeds `count` observations on a plan, with shapes on every photo when `annotate`. */
-  devSeedObservations: (planId: string, count: number, annotate: boolean) => invoke<number>("dev_seed_observations", { planId, count, annotate }),
+  devSeedObservations: (planId: string, count: number, annotate: boolean, closed = false) => invoke<number>("dev_seed_observations", { planId, count, annotate, closed }),
 };
 
 /** The device's IANA time zone (e.g. "Europe/Lisbon"); "" when the WebView cannot say. */

@@ -62,7 +62,7 @@
         if (!r) return;
         skippedPhotos = r.stats.skippedPhotos;
         const s = r.stats;
-        const line = `report: ${r.report.pages} pages, ${r.report.bytes} B, total ${r.totalMs} ms · snapshots ${s.snapshotMs} ms · photos ${s.photoMs} ms · compile ${r.compileMs} ms · pdf ${r.pdfMs} ms · ${s.observations} obs · ${s.photos} photos · ${s.withoutSnapshot} without snapshot`;
+        const line = `report: ${r.report.pages} pages, ${r.report.bytes} B, total ${r.totalMs} ms · snapshots ${s.snapshotMs} ms · photos ${s.photoMs} ms · compile ${r.compileMs} ms · pdf ${r.pdfMs} ms · ${s.observations} obs · ${s.closed} closed · ${s.photos} photos · ${s.withoutSnapshot} without snapshot`;
         devlog(line);
         if (SPIKES) timings = line;
       })

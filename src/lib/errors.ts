@@ -41,7 +41,6 @@ export function errorText(e: AppError, t: Translate): string {
     case "no_open_visit": return t("error.no_open_visit");
     case "visit_open": return t("error.visit_open");
     case "visit_in_use": return t("error.visit_in_use");
-    case "reopen_other_visit": return t("error.reopen_other_visit");
     case "report": return t("error.report", { message: e.message });
     case "report_busy": return t("error.report_busy");
     case "no_report": return t("error.no_report");
