@@ -223,3 +223,96 @@ Work starts on the defaults; **question 1 before the merge**.
 
 ## 10. Decisions accepted by approving
 Visita 1 is created by the migration and starts closed; a new observation needs an open visit and the app offers to start one; an observation can be resolved in the visit it was created in; a terminated visit cannot be reopened and only an empty one can be discarded; Resolver replaces "+" in the selected pin's bar; the visit gate above.
+
+---
+
+# Part 7d: plan crop for closed observations, reopen in a later visit (plan approved 2026-12-17)
+
+## Context
+The client's answers of 2026-12-17 (plan §0, D-032) changed two things 7c built: the report's closed section gets the **plan crop** (still no photos), and a closed problem that comes back is **reopened with the same number, also in a later visit**. The full report's time has also not been measured on the P30 since 7c, and the closed section now gets images.
+
+Branch `sprint-7d` from `main` (`ca15ea0`), one PR into `main`. Out of scope: Sprint 8, client question 5 (closed pins on the plan stay green), and D-032's backlog item (cancelling a visit during a report run).
+
+**Martín's decisions at approval (2026-12-17):**
+- Keep only the last closure, so **no migration**.
+- Keep the "Reaberta · fechada na Visita N" line.
+- **Addition:** audit every query and UI check that reads `resolved_visit_id` (cover, closed section, Resolvidas filter, pin colour, counts, discard/empty checks, the report's collect and freeze), so that a reopened observation (`resolved_at` NULL, `resolved_visit_id` kept) is open everywhere; a test reopens in a later visit and checks each of them.
+- **Addition:** D-033 notes that Sprint 8's archive must carry this rule.
+- Build, run the emulator checks, then **stop before the P30 re-measure** and show the E5 PDF.
+
+## 1. The earlier resolution: kept without a migration
+The schema stays at v4. "Open" already means `resolved_at IS NULL`. Reopening in a later visit clears `resolved_at` and keeps `resolved_visit_id`:
+
+| State | `resolved_at` | `resolved_visit_id` |
+|---|---|---|
+| Open, never closed | NULL | NULL |
+| Closed | time | the visit that closed it |
+| Reopened in a later visit (new) | NULL | the visit that had closed it |
+
+Not kept, accepted:
+- Closed again: the new closure replaces the old one, which is then only in the PDF made at the time.
+- The visit that reopened it is not recorded, so a visit whose only action was a reopening still counts as empty and can be cancelled. The observation stays open.
+- Reopened in Visita 3, resolved there by mistake, then Reabrir: the note about Visita 2 is lost.
+
+## 2. Core
+- `observations::reopen` still needs an open visit. In the visit that resolved the observation it clears both columns (an undo, as in 7c); in a later one only `resolved_at`. Numbers, counters and `sequence_freeze` are not touched (7b).
+- `visits::status`: `resolved_here` also requires `resolved_at`. Otherwise: closed in Visita 2, reopened in Visita 3, Visita 3 cancelled, and Visita 2 counts it as resolved.
+- `Observation` gains `resolvedVisitNumber` and `resolvedVisitDate` (a join in the shared SELECT), which the plan screen's question needs; they replace the row's own number.
+- `reopen_other_visit` goes, with its texts.
+
+## 3. Report
+- One crop function for the open and the closed observations: same image, same blue labelled pin. No photos and no overview for a closed one. A plan not prepared on the device shows the placeholder.
+- A closed entry: ID and plan title, the 80 mm crop with the description and the opened/closed line beside it; text taller than the crop goes below it.
+- A closed entry stays whole up to 240 mm (the body is 261 mm). Only a taller one may break, its header and crop kept together.
+- Cover and closed section, for an observation closed in V2, reopened in V3 and closed in V4:
+
+| Report made in | Cover "Fechadas nesta visita" | Where it appears |
+|---|---|---|
+| V2 | listed | closed, "Fechada na Visita 2" |
+| V3 | not listed | open |
+| V4 | listed | closed, "Fechada na Visita 4" |
+| V5 | not listed | closed, "Fechada na Visita 4" |
+
+- A reopened entry in the open list says "Reaberta · fechada na Visita 2 · 10.12.2026" on its ID line.
+
+## 4. App (EN/PT)
+- Reabrir on every resolved row and pin. In the visit that resolved it, at once, as in 7c. Otherwise a question ("Reabrir LAM-A-01? Foi resolvida na Visita 2 (10.12.2026). Volta a ficar em aberto, com o mesmo número."), then the visit gate, then the reopening.
+- List: a reopened row says "reaberta · resolvida na Visita 2". Plan: the pin returns to the open colour.
+
+## 5. Tests
+- Core: close, reopen, close and reopen across four visits; same-visit undo and no open visit; reopen then cancel the visit; frozen and provisional sequences; the audit test.
+- Report: the V2–V5 table on the data and the PDF's text; one labelled crop per closed entry and no photo or overview; the same crop bytes open and closed; no entry split between pages; the 150-line description still flows; the placeholder without tiles.
+- Frontend: the action each row offers; cancelling the question or the gate changes nothing.
+- Mutation checks, one for each new rule. Gates: `pnpm check`, `pnpm test`, `cargo test --workspace --all-features`, clippy `-D warnings`; Windows through CI.
+
+## 6. Emulator checks (data backed up first)
+- **E1** Install over 7c: still v4, data and old reports intact.
+- **E2** Close two in Visita 2; in Visita 3 reopen one from the list and one from the plan.
+- **E3** Reports in V2 to V5 match the table.
+- **E4** Reabrir with no visit open, and with a visit from another day; cancel at each step.
+- **E5** A report with about 10 closed entries; Martín sees this PDF before the P30 run.
+- **E6** Reopen, cancel the visit, force-stop, relaunch.
+- **E7** 360 px and large font, EN and PT.
+
+## 7. P30 re-measure (after Martín's go)
+Closing some of the 56 observations would make the report lighter (each loses its photos and keeps one crop), so all 56 stay open and **40 closed ones are added** to "Perf A1 4a", in their own fraction, through a dev-only seed option. Leaving that fraction out gives the D-029 set again.
+
+| Run | Content | Expected |
+|---|---|---|
+| A | 56 open | D-029: ≈ 21 s, ≈ 534 MB |
+| B | 56 open + 40 closed | ≈ 28 s, ≈ 560–570 MB (an estimate) |
+
+Method as in D-029 with the fast sampler, order A, B, A, B, driven by adb; a local `dev-seed` build over the CI one with data kept, the CI build back on afterwards. Pass: B ≤ 650 MB and ≤ 60 s; the cost per closed crop is recorded, because this section grows for the project's whole life. If it fails: stop and show the numbers (first option: a smaller crop image for closed entries).
+
+## 8. P30 checklist (by touch, final CI build)
+1. Install over the current build: projects, visits and reports are still there.
+2. In a test project, start a visit, resolve two observations, end the visit.
+3. Start the next visit. In Resolvidas, tap Reabrir on one: the question names the earlier visit. Confirm: it is in Em aberto with the same number.
+4. On the plan, select the other one (green) and tap Reabrir, then Cancelar: still green. Repeat and confirm: no longer green.
+5. Generate a report: both are among the open ones with the "Reaberta" line, and not on the cover's closed list.
+6. Resolve one again and generate: it is on the cover and in "Observações fechadas" with this visit's number.
+7. In that PDF, each closed entry has its crop and numbered pin, no photos, and is not split between pages.
+8. End the visit and tap Reabrir on a resolved one: after you confirm, the app asks to start a visit.
+
+## 9. Commits and docs
+Plan, core, report, app, dev seed option, docs: **D-033** (replaces D-032's reopen rule and text-only section), CHANGELOG, plan §3 and §4. End: PR into `main` open, CI green, emulator and P30 results recorded. Windows pending the preview.
