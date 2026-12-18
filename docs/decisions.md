@@ -1327,7 +1327,8 @@ Seen and left as it is:
 - **P30-made PDF checked by eye** (B2, 100 pages, pulled from `Documents/`): the closed section starts on page 81, two entries a page, each with its crop and numbered pin, "Aberta na Visita 1 · 17.12.2026 / Fechada na Visita 1 · 17.12.2026" on two lines, no photos, no overview.
 - **State the phone was left in:** CI build 113; the project "Perf A1 4a" (rebuilt, 96 observations, Visita 2 open, about ten test reports of 10–12 MB in its history) stays for Martín to delete when he wants. It was not part of his data.
 
+**P30 touch checklist (plan Part 7d, section 8), CI build 113: all eight items pass** (Martín, 2026-12-18).
+
 **Pending.**
-- The P30 touch checklist (plan Part 7d, section 8) on the CI build.
 - The decision above: a smaller crop for the closed entries now, later, or not at all.
 - Windows: CI only, pending the preview. Client question 5 is open (the default stays).
