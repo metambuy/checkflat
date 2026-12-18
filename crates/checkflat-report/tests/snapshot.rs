@@ -38,9 +38,9 @@ fn crop_comes_from_the_4096_level_and_shows_the_tile_under_the_pin() {
 
     let (xn, yn) = (0.51, 0.47); // away from tile boundaries at every level
     let win = snapshot::window(xn, yn, plan.width_pt, plan.height_pt);
-    let level = snapshot::crop_level(&m).unwrap();
+    let level = snapshot::crop_level(&m, CROP_PX).unwrap();
     assert_eq!(level.size, 4096);
-    let crop = snapshot::crop(&tiles_dir, level, &win).unwrap();
+    let crop = snapshot::crop(&tiles_dir, level, &win, CROP_PX).unwrap();
     assert_eq!(crop.width.max(crop.height), CROP_PX, "819 px window resized to 800");
     assert!((crop.aspect() - 1.0).abs() < 0.01, "square window");
     assert!(crop.grey && colour_type(&crop.png) == image::ColorType::L8, "crops are greyscale, also of a coloured plan (D-029)");
@@ -96,8 +96,8 @@ fn a_plan_without_colour_gives_greyscale_snapshots() {
 
     let (xn, yn) = (0.51, 0.47);
     let win = snapshot::window(xn, yn, plan.width_pt, plan.height_pt);
-    let level = snapshot::crop_level(&m).unwrap();
-    let crop = snapshot::crop(&tiles_dir, level, &win).unwrap();
+    let level = snapshot::crop_level(&m, CROP_PX).unwrap();
+    let crop = snapshot::crop(&tiles_dir, level, &win, CROP_PX).unwrap();
     assert!(crop.grey && colour_type(&crop.png) == image::ColorType::L8);
     assert_eq!(crop.width.max(crop.height), CROP_PX);
     let (px, py) = snapshot::pin_in_window(&win, xn, yn);
@@ -115,9 +115,9 @@ fn a_partial_pyramid_still_gives_a_crop_from_its_top_level() {
     let m = common::pyramid(&conn, data, &plan, &[1024, 2048]);
     let tiles_dir = checkflat_core::paths::plan_tiles_dir(&pid, &plan.id).resolve(data);
     let win = snapshot::window(0.02, 0.98, plan.width_pt, plan.height_pt);
-    let level = snapshot::crop_level(&m).unwrap();
+    let level = snapshot::crop_level(&m, CROP_PX).unwrap();
     assert_eq!(level.size, 2048);
-    let crop = snapshot::crop(&tiles_dir, level, &win).unwrap();
+    let crop = snapshot::crop(&tiles_dir, level, &win, CROP_PX).unwrap();
     assert!(crop.width.max(crop.height) < CROP_PX, "no upscaling: {} px", crop.width.max(crop.height));
     // Clamped to the bottom-left corner: the crop's bottom-left pixel is the level's last row, first column.
     assert_eq!(pixel_at(&crop.png, 0.0, 1.0), crop_grey(common::tile_colour(2048, 0, level.rows - 1)));

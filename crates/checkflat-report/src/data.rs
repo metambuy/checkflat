@@ -54,7 +54,9 @@ pub struct ReportSource {
     /// The project's visits, so a closed observation can say which one opened and closed it.
     pub visits: Vec<Visit>,
     /// Every closed observation of the selected fractions since the project started, by reference
-    /// like the open ones; the report prints them without photos (client 2026-10-01, D-032).
+    /// like the open ones; the report prints them without photos but with the plan crop (client
+    /// 2026-10-01 and 2026-12-17, D-032, D-033). "Closed" is `resolved_at` alone: an observation a
+    /// later visit reopened is in `observations`, not here, whatever `resolved_visit_id` says.
     pub closed: Vec<Observation>,
 }
 
@@ -190,12 +192,15 @@ pub struct ClosedHereData {
     pub text: String,
 }
 
-/// One closed observation of the closed section: no photos, no plan snapshot.
+/// One closed observation of the closed section: no photos, no overview; the plan crop with the
+/// pin's label, as an open observation has it.
 #[derive(Debug, Clone, Serialize)]
 pub struct ClosedData {
     #[serde(rename = "ref")]
     pub display_ref: String,
+    pub marker: String,
     pub plan_title: String,
+    pub crop: Option<CropData>,
     pub description: String,
     /// `Aberta na Visita 1 · 10.12.2026`.
     pub opened: String,
@@ -232,6 +237,9 @@ pub struct ObservationData {
     pub marker: String,
     pub plan_title: String,
     pub description: String,
+    /// `Reaberta · fechada na Visita 2 · 10.12.2026` for an observation a later visit reopened
+    /// (its `resolved_visit_id` kept, D-033); empty for every other.
+    pub reopened: String,
     pub crop: Option<CropData>,
     pub overview: Option<OverviewData>,
     pub photos: Vec<PhotoData>,
@@ -270,10 +278,12 @@ pub struct PhotoData {
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub observations: usize,
+    /// Closed observations printed with a plan crop (the closed section, D-033).
+    pub closed: usize,
     pub photos: usize,
     /// Photos whose file could not be read or decoded; the report leaves them out.
     pub skipped_photos: usize,
-    /// Observations without a plan snapshot (plan not prepared on this device).
+    /// Observations, open or closed, without a plan snapshot (plan not prepared on this device).
     pub without_snapshot: usize,
     pub snapshot_ms: u64,
     pub photo_ms: u64,
@@ -301,6 +311,15 @@ fn labels(lang: Lang) -> Labels {
     }
 }
 
+/// The line of an open observation that a later visit reopened: where it had been closed. Empty for
+/// the others, and for one whose closing visit is gone.
+fn reopened_note(lang: Lang, o: &Observation) -> String {
+    match (o.resolved_at.as_deref(), o.resolved_visit_number, o.resolved_visit_date.as_deref()) {
+        (None, Some(number), Some(date)) => t(lang, "report.reopened", &[("number", &number.to_string()), ("date", &dmy(date))]),
+        _ => String::new(),
+    }
+}
+
 /// `yyyy-mm-dd` (a visit's date) as `dd.mm.yyyy`; anything else as it is.
 fn dmy(date: &str) -> String {
     match date.split('-').collect::<Vec<_>>()[..] {
@@ -318,6 +337,28 @@ fn description_start(text: &str, max: usize) -> String {
     } else {
         format!("{}…", chars[..max - 1].iter().collect::<String>().trim_end())
     }
+}
+
+/// The crop of one observation from its plan's tiles, as a file added to `files`: the same window
+/// and encoding for an open and for a closed observation, longest side `px` ([`snapshot::CROP_PX`]
+/// for an open one, [`snapshot::CLOSED_CROP_PX`] for a closed one, D-033). `None` when the crop cannot
+/// be made (logged); the window is returned either way, for the overview's box.
+fn make_crop(p: &PlanSource, manifest: &TileManifest, obs: &Observation, file: String, px: u32, files: &mut Vec<(String, Vec<u8>)>) -> (snapshot::Window, Option<CropData>) {
+    let win = snapshot::window(obs.x_norm, obs.y_norm, manifest.width_pt, manifest.height_pt);
+    let crop = snapshot::crop_level(manifest, px)
+        .map(|level| snapshot::crop(&p.tiles_dir, level, &win, px))
+        .transpose()
+        .unwrap_or_else(|e| {
+            log::warn!("observation {}: crop failed ({e}); shown without", obs.display_ref);
+            None
+        })
+        .map(|s| {
+            let (pin_x, pin_y) = snapshot::pin_in_window(&win, obs.x_norm, obs.y_norm);
+            let data = CropData { file: file.clone(), aspect: s.aspect(), pin_x, pin_y };
+            files.push((file, s.png));
+            data
+        });
+    (win, crop)
 }
 
 /// Image work, no database: the tile manifests are read and verified here (one `stat` per tile
@@ -340,21 +381,7 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         let started = Instant::now();
         let (crop, overview) = match plan.and_then(|(p, m)| m.as_ref().map(|m| (*p, m))) {
             Some((p, manifest)) => {
-                let win = snapshot::window(obs.x_norm, obs.y_norm, manifest.width_pt, manifest.height_pt);
-                let crop = snapshot::crop_level(manifest)
-                    .map(|level| snapshot::crop(&p.tiles_dir, level, &win))
-                    .transpose()
-                    .unwrap_or_else(|e| {
-                        log::warn!("observation {}: crop failed ({e}); shown without", obs.display_ref);
-                        None
-                    })
-                    .map(|s| {
-                        let (pin_x, pin_y) = snapshot::pin_in_window(&win, obs.x_norm, obs.y_norm);
-                        let file = format!("img/crop-{i}.png");
-                        let data = CropData { file: file.clone(), aspect: s.aspect(), pin_x, pin_y };
-                        files.push((file, s.png));
-                        data
-                    });
+                let (win, crop) = make_crop(p, manifest, obs, format!("img/crop-{i}.png"), snapshot::CROP_PX, &mut files);
                 let overview = overviews
                     .entry(p.plan.id.clone())
                     .or_insert_with(|| match snapshot::overview(&p.tiles_dir, manifest) {
@@ -413,18 +440,28 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
             marker: obs.marker.clone(),
             plan_title,
             description: obs.description.clone(),
+            reopened: reopened_note(lang, obs),
             crop,
             overview,
             photos: photo_data,
         });
     }
 
-    // The closed section and the cover's list: text only, so no image work however many there are.
+    // The closed section: a crop each, from the tiles one at a time like the open ones, and no
+    // photo and no overview (D-033). The cover's list is text.
     let n = |k: usize| k.to_string();
     let visit_label = |id: Option<&str>| id.and_then(|id| visits.iter().find(|v| v.id == id));
     let closed_data: Vec<ClosedData> = closed
         .iter()
-        .map(|o| {
+        .enumerate()
+        .map(|(k, o)| {
+            let crop = match plans.get(o.plan_id.as_str()).and_then(|(p, m)| m.as_ref().map(|m| (*p, m))) {
+                Some((p, manifest)) => make_crop(p, manifest, o, format!("img/closed-crop-{k}.png"), snapshot::CLOSED_CROP_PX, &mut files).1,
+                None => None,
+            };
+            if crop.is_none() {
+                stats.without_snapshot += 1;
+            }
             let opened = match visit_label(o.created_visit_id.as_deref()) {
                 Some(v) => t(lang, "report.opened_in", &[("number", &n(v.number as usize)), ("date", &dmy(&v.date))]),
                 None => t(lang, "report.opened_on", &[("date", &clock.date(&o.created_at))]),
@@ -436,6 +473,8 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
             };
             ClosedData {
                 display_ref: o.display_ref.clone(),
+                marker: o.marker.clone(),
+                crop,
                 plan_title: plan_titles.get(&o.plan_id).cloned().unwrap_or_default(),
                 description: o.description.clone(),
                 opened,
@@ -443,12 +482,13 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
             }
         })
         .collect();
+    stats.closed = closed_data.iter().filter(|c| c.crop.is_some()).count();
     let closed_here: Vec<ClosedHereData> = visit
         .as_ref()
         .map(|v| {
             closed
                 .iter()
-                .filter(|o| o.resolved_visit_id.as_deref() == Some(v.id.as_str()))
+                .filter(|o| o.resolved_at.is_some() && o.resolved_visit_id.as_deref() == Some(v.id.as_str()))
                 .map(|o| ClosedHereData {
                     display_ref: o.display_ref.clone(),
                     plan_title: plan_titles.get(&o.plan_id).cloned().unwrap_or_default(),

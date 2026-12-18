@@ -12,6 +12,7 @@
   let planId = $state("");
   let count = $state(50);
   let annotate = $state(false);
+  let closed = $state(false);
   let busy = $state(false);
   let log = $state<string[]>([]);
   const add = (s: string) => (log = [...log, `${new Date().toLocaleTimeString()} ${s}`]);
@@ -29,8 +30,8 @@
     busy = true;
     const started = performance.now();
     try {
-      const n = await api.devSeedObservations(planId, count, annotate);
-      add(`seeded ${n} observations${annotate ? " with annotations" : ""} in ${Math.round(performance.now() - started)} ms`);
+      const n = await api.devSeedObservations(planId, count, annotate, closed);
+      add(`seeded ${n} ${closed ? "closed (fraction ZC)" : "open"} observations${annotate ? " with annotations" : ""} in ${Math.round(performance.now() - started)} ms`);
     } catch (e) {
       add(`error: ${JSON.stringify(e)}`);
     } finally {
@@ -51,6 +52,7 @@
     </select>
     <input type="number" min="1" max="500" bind:value={count} disabled={busy} />
     <label class="check"><input type="checkbox" bind:checked={annotate} disabled={busy} /> with annotations</label>
+    <label class="check"><input type="checkbox" bind:checked={closed} disabled={busy} /> closed (fraction ZC)</label>
     <button class="primary" onclick={seed} disabled={busy || !planId}>Seed</button>
   </div>
   {#if busy}<p>seeding…</p>{/if}

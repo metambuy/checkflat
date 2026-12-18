@@ -16,9 +16,11 @@
   import { t } from "../i18n.svelte";
   import { back, go } from "../nav.svelte";
   import type { ObservationsScreen, StatusFilter } from "../routes";
-  import { descriptionStart, filterRows, fractionChips, planFromList, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "../list/rows";
+  import { descriptionStart, filterRows, fractionChips, planFromList, reopenedFrom, rowAction, statusCounts, statusRows, thumbBatches, withThumbs } from "../list/rows";
   import Icon from "../components/Icon.svelte";
   import VisitGate from "../visit/VisitGate.svelte";
+  import ReopenAsk from "../visit/ReopenAsk.svelte";
+  import { reopenFlow } from "../visit/reopen";
   import ShapesOverlay from "../annotate/ShapesOverlay.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
   import { devlog } from "../devlog";
@@ -31,6 +33,7 @@
   let status = $state<StatusFilter>(untrack(() => route.status));
   let vstatus = $state<VisitStatus | null>(null);
   let visitGate = $state<VisitGate | null>(null);
+  let reopenAsk = $state<ReopenAsk | null>(null);
   let busyId = $state<string | null>(null);
   let loaded = $state(false);
   let error = $state<AppError | null>(null);
@@ -130,8 +133,7 @@
     try {
       const saved = await (action === "resolve" ? api.resolveObservation(row.id) : api.reopenObservation(row.id));
       await refreshVisit();
-      const number = saved.resolvedVisitId !== null && saved.resolvedVisitId === vstatus?.visit?.id ? vstatus.visit.number : null;
-      rows = rows.map((r) => (r.id === row.id ? { ...r, resolvedVisitId: saved.resolvedVisitId, resolvedAt: saved.resolvedAt, resolvedVisitNumber: number, updatedAt: saved.updatedAt } : r));
+      rows = rows.map((r) => (r.id === row.id ? { ...r, resolvedVisitId: saved.resolvedVisitId, resolvedVisitNumber: saved.resolvedVisitNumber, resolvedVisitDate: saved.resolvedVisitDate, resolvedAt: saved.resolvedAt, updatedAt: saved.updatedAt } : r));
     } catch (e) {
       error = asAppError(e);
       await refreshVisit();
@@ -139,9 +141,17 @@
       busyId = null;
     }
   }
-  function rowTapped(row: ObservationRow, action: "resolve" | "reopen") {
-    if (action === "resolve") void visitGate?.run(() => toggleRow(row, "resolve"));
-    else void toggleRow(row, "reopen");
+  function rowTapped(row: ObservationRow, action: "resolve" | "reopen" | "reopen_earlier") {
+    if (action === "resolve") {
+      void visitGate?.run(() => toggleRow(row, "resolve"));
+      return;
+    }
+    // Reopen in the visit that resolved it is an undo; from an earlier visit: question, gate, reopen (D-033).
+    void reopenFlow(action, {
+      confirm: () => (reopenAsk ? reopenAsk.ask({ ref: row.ref, visitNumber: row.resolvedVisitNumber, visitDate: row.resolvedVisitDate }) : Promise.resolve(true)),
+      gate: async (go) => void (await visitGate?.run(go)),
+      reopen: () => toggleRow(row, "reopen"),
+    });
   }
 
   const statusLabel = (s: StatusFilter) => t(`observations.status_${s}`);
@@ -199,19 +209,18 @@
               </span>
               <span class="text">
                 <span class="head"><strong class="ref">{row.ref}</strong>{#if row.provisional}<span class="prov" title={t("ref.provisional_hint")}>{t("ref.provisional")}</span>{/if}{#if row.fraction}<span class="frac">{row.fraction}</span>{/if}{#if row.resolvedAt !== null}<span class="resolved">{t("observations.resolved")}</span>{/if}</span>
-                <span class="plan">{row.planTitle}{#if row.resolvedAt !== null && row.resolvedVisitNumber !== null}{" · "}{t("observations.resolved_in", { number: row.resolvedVisitNumber })}{/if}</span>
+                <span class="plan">{row.planTitle}{#if row.resolvedAt !== null && row.resolvedVisitNumber !== null}{" · "}{t("observations.resolved_in", { number: row.resolvedVisitNumber })}{:else}{@const from = reopenedFrom(row)}{#if from !== null}{" · "}{t("observations.reopened_from", { number: from })}{/if}{/if}</span>
                 <span class="desc">{descriptionStart(row.description)}</span>
               </span>
             </button>
-            {#if action !== "none"}
-              <button type="button" class="icon act" disabled={busyId !== null} onclick={() => rowTapped(row, action)} aria-label={`${action === "resolve" ? t("observations.resolve") : t("observations.reopen")} ${row.ref}`} title={action === "resolve" ? t("observations.resolve") : t("observations.reopen")}><Icon name={action === "resolve" ? "check" : "undo"} /></button>
-            {/if}
+            <button type="button" class="icon act" disabled={busyId !== null} onclick={() => rowTapped(row, action)} aria-label={`${action === "resolve" ? t("observations.resolve") : t("observations.reopen")} ${row.ref}`} title={action === "resolve" ? t("observations.resolve") : t("observations.reopen")}><Icon name={action === "resolve" ? "check" : "undo"} /></button>
           </li>
         {/each}
       </ul>
     {/if}
   </div>
   <VisitGate bind:this={visitGate} projectId={route.projectId} onerror={(e) => (error = e)} onchanged={() => void refreshVisit()} />
+  <ReopenAsk bind:this={reopenAsk} />
 </div>
 
 <style>

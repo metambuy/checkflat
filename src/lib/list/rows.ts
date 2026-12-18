@@ -34,11 +34,22 @@ export function statusRows<T extends { resolvedAt: string | null; createdVisitId
   }
 }
 
-/** What a row offers: Resolve while open, Reopen when the open visit resolved it, nothing for one resolved earlier. */
-export type RowAction = "resolve" | "reopen" | "none";
+/**
+ * What a row offers (D-033): Resolve while open; Reopen, at once, when the open visit resolved it (an
+ * undo); and for one resolved in an earlier visit, or with no visit open, `reopen_earlier`: the same
+ * button, but it asks first and goes through the visit gate (the problem came back). Open or
+ * closed is `resolvedAt` alone: an observation a later visit reopened keeps `resolvedVisitId` and is
+ * open (`resolve`), whatever visit is open now.
+ */
+export type RowAction = "resolve" | "reopen" | "reopen_earlier";
 export function rowAction(row: { resolvedAt: string | null; resolvedVisitId: string | null }, openVisitId: string | null): RowAction {
   if (row.resolvedAt === null) return "resolve";
-  return openVisitId !== null && row.resolvedVisitId === openVisitId ? "reopen" : "none";
+  return openVisitId !== null && row.resolvedVisitId === openVisitId ? "reopen" : "reopen_earlier";
+}
+
+/** The visit that had closed an observation a later visit reopened (null for any other observation): "reopened · resolved in Visit N". */
+export function reopenedFrom(row: { resolvedAt: string | null; resolvedVisitNumber: number | null }): number | null {
+  return row.resolvedAt === null ? row.resolvedVisitNumber : null;
 }
 
 /** The status tabs with their counts, in the order they are shown. */

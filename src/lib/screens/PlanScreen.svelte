@@ -28,6 +28,8 @@
   import { listRoute, rowAction } from "../list/rows";
   import Icon from "../components/Icon.svelte";
   import VisitGate from "../visit/VisitGate.svelte";
+  import ReopenAsk from "../visit/ReopenAsk.svelte";
+  import { reopenFlow } from "../visit/reopen";
   import { devlog } from "../devlog";
   import { createDraftSaver, DRAFT_KEY, reopenSheet, sheetSeed, type SheetDraft, type SheetState } from "../sheet/draft";
   import { discardMessageKey, sheetIsDirty } from "../sheet/discard";
@@ -65,6 +67,7 @@
   let sheetInput: SheetState | null = null;
   let viewer = $state<PlanViewer | null>(null);
   let visitGate = $state<VisitGate | null>(null);
+  let reopenAsk = $state<ReopenAsk | null>(null);
   let vstatus = $state<VisitStatus | null>(null);
   let toggling = $state(false);
   // Read once: the pin a tap in the observation list asked for, selected and centred when the
@@ -77,9 +80,9 @@
   const opened = performance.now();
 
   const selected = $derived(pins.find((p) => p.id === selectedId) ?? null);
-  /** The open visit: a pin resolved in it can be reopened; one resolved earlier cannot (D-032). */
+  /** The open visit: a pin resolved in it is reopened at once; one resolved earlier asks first (D-033). */
   const openVisitId = $derived(vstatus?.visit && vstatus.visit.closedAt === null ? vstatus.visit.id : null);
-  const selectedAction = $derived(selected ? rowAction(selected, openVisitId) : "none");
+  const selectedAction = $derived(selected ? rowAction(selected, openVisitId) : null);
   // Move mode: the pin being moved is the viewer's draft, so it is not drawn at its old place too.
   const moved = $derived(ds.moving ? (pins.find((p) => p.id === ds.moving) ?? null) : null);
   const shownPins = $derived(ds.moving ? pins.filter((p) => p.id !== ds.moving) : pins);
@@ -115,8 +118,8 @@
 
   onMount(() => {
     setBackHandler(() => {
-      switch (backStep({ dialog: toDelete !== null, discard: confirmDiscard, sheet: sheet !== null, adding: ds.adding, draft: ds.draft !== null, saving: ds.saving || editSaving, selected: selectedId !== null && selectedId !== jumpedId })) {
-        case "dialog": closeDelete(); return true;
+      switch (backStep({ dialog: toDelete !== null || (reopenAsk?.isOpen() ?? false), discard: confirmDiscard, sheet: sheet !== null, adding: ds.adding, draft: ds.draft !== null, saving: ds.saving || editSaving, selected: selectedId !== null && selectedId !== jumpedId })) {
+        case "dialog": closeDelete(); reopenAsk?.cancel(); return true;
         case "discard": confirmDiscard = false; return true; // keep editing
         case "busy": return true; // a save is in flight: Back does nothing
         case "sheet": requestCloseSheet(); return true;
@@ -195,8 +198,7 @@
   }
 
   /** Resolve (through the gate) or Reopen the selected pin; the saved pin replaces it in the list. */
-  async function toggleResolved(action: "resolve" | "reopen") {
-    const pin = selected;
+  async function toggleResolved(action: "resolve" | "reopen", pin = selected) {
     if (!pin || toggling) return;
     toggling = true;
     try {
@@ -211,6 +213,16 @@
   }
   function resolveTapped() {
     void visitGate?.run(() => toggleResolved("resolve"));
+  }
+  /** Reabrir: at once in the visit that resolved the pin; from an earlier visit a question and the visit gate first (D-033). */
+  function reopenTapped(action: "reopen" | "reopen_earlier") {
+    const pin = selected;
+    if (!pin) return;
+    void reopenFlow(action, {
+      confirm: () => (reopenAsk ? reopenAsk.ask({ ref: pin.ref, visitNumber: pin.resolvedVisitNumber, visitDate: pin.resolvedVisitDate }) : Promise.resolve(true)),
+      gate: async (go) => void (await visitGate?.run(go)),
+      reopen: () => toggleResolved("reopen", pin),
+    });
   }
 
   /** Every change of the draft goes through here: a create sheet closes with its draft, wherever
@@ -444,10 +456,12 @@
               <button class="icon" onclick={startMove} aria-label={t("pin.move")} title={t("pin.move")}><Icon name="move" /></button>
               <button class="icon danger" onclick={() => selected && confirmDelete(selected)} aria-label={t("common.delete")} title={t("common.delete")}><Icon name="trash" /></button>
               <button class="icon" onclick={() => (selectedId = null)} aria-label={t("common.close")} title={t("common.close")}><Icon name="close" /></button>
-              {#if selectedAction === "resolve"}
+              {#if selectedAction === null}
+                <!-- nothing selected: this bar is not shown -->
+              {:else if selectedAction === "resolve"}
                 <button class="icon primary" onclick={resolveTapped} disabled={toggling} aria-label={t("observations.resolve")} title={t("observations.resolve")}><Icon name="check" /></button>
-              {:else if selectedAction === "reopen"}
-                <button class="icon primary" onclick={() => toggleResolved("reopen")} disabled={toggling} aria-label={t("observations.reopen")} title={t("observations.reopen")}><Icon name="undo" /></button>
+              {:else}
+                <button class="icon primary" onclick={() => reopenTapped(selectedAction)} disabled={toggling} aria-label={t("observations.reopen")} title={t("observations.reopen")}><Icon name="undo" /></button>
               {/if}
             {:else}
               <span class="grow"></span>
@@ -479,6 +493,7 @@
     <ObservationSheet {projectId} observation={selected} initial={sheetSeed(restoredDraft, "edit")} onstate={sheetState} saving={editSaving} error={sheetError} locked={confirmDiscard} onsave={saveEdit} oncancel={requestCloseSheet} ondismiss={() => (sheetError = null)} />
   {/if}
   <VisitGate bind:this={visitGate} {projectId} onerror={(e) => (error = e)} onchanged={() => void refreshVisit()} />
+  <ReopenAsk bind:this={reopenAsk} />
   <ConfirmDialog
     open={confirmDiscard}
     message={t(discardMessageKey(sheet === "edit" ? "edit" : "create"))}

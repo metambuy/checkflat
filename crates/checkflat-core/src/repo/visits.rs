@@ -2,7 +2,9 @@
 //! the rule); every observation records the visit it was created in, every photo the visit it was
 //! taken in, and a resolved observation the visit that resolved it (`observations::resolve`).
 //! "Carried over" is derived, never copied: an observation that is open and was created in an
-//! earlier visit. A closed visit cannot be reopened (a new one is started); only an open visit
+//! earlier visit. Open or closed is `resolved_at` alone: a reopened observation keeps the visit that
+//! had closed it in `resolved_visit_id` (D-033), so a query on that column also checks `resolved_at`.
+//! A closed visit cannot be reopened (a new one is started); only an open visit
 //! that nothing refers to can be discarded (one started by mistake).
 use std::path::Path;
 
@@ -149,7 +151,7 @@ pub fn discard(conn: &Connection, id: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     let visit = get(&tx, id)?;
     let used: i64 = tx.query_row(
-        "SELECT (SELECT count(*) FROM observation WHERE created_visit_id = ?1 OR resolved_visit_id = ?1)
+        "SELECT (SELECT count(*) FROM observation WHERE created_visit_id = ?1 OR (resolved_visit_id = ?1 AND resolved_at IS NOT NULL))
               + (SELECT count(*) FROM photo WHERE visit_id = ?1)",
         [id],
         |r| r.get(0),
@@ -170,7 +172,7 @@ pub struct VisitStatus {
     pub visit: Option<Visit>,
     /// Open now and created in an earlier visit: what this visit carries over.
     pub carried_open: i64,
-    /// Resolved in this visit.
+    /// Resolved in this visit, and still resolved.
     pub resolved_here: i64,
     /// Created in this visit.
     pub new_here: i64,
@@ -186,7 +188,7 @@ pub fn status(conn: &Connection, project_id: &str) -> Result<VisitStatus> {
         carried_open: count(
             "SELECT count(*) FROM observation WHERE project_id = ?1 AND resolved_at IS NULL AND (created_visit_id IS NULL OR created_visit_id IS NOT ?2)",
         )?,
-        resolved_here: count("SELECT count(*) FROM observation WHERE project_id = ?1 AND resolved_visit_id IS ?2 AND ?2 IS NOT NULL")?,
+        resolved_here: count("SELECT count(*) FROM observation WHERE project_id = ?1 AND resolved_at IS NOT NULL AND resolved_visit_id IS ?2 AND ?2 IS NOT NULL")?,
         new_here: count("SELECT count(*) FROM observation WHERE project_id = ?1 AND created_visit_id IS ?2 AND ?2 IS NOT NULL")?,
         open_total: conn.query_row("SELECT count(*) FROM observation WHERE project_id = ?1 AND resolved_at IS NULL", [project_id], |r| r.get(0))?,
         visit,
