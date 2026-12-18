@@ -339,13 +339,14 @@ fn description_start(text: &str, max: usize) -> String {
     }
 }
 
-/// The crop of one observation from its plan's tiles, as a file added to `files`: the same window,
-/// level and encoding for an open and for a closed observation (D-033). `None` when the crop cannot
+/// The crop of one observation from its plan's tiles, as a file added to `files`: the same window
+/// and encoding for an open and for a closed observation, longest side `px` ([`snapshot::CROP_PX`]
+/// for an open one, [`snapshot::CLOSED_CROP_PX`] for a closed one, D-033). `None` when the crop cannot
 /// be made (logged); the window is returned either way, for the overview's box.
-fn make_crop(p: &PlanSource, manifest: &TileManifest, obs: &Observation, file: String, files: &mut Vec<(String, Vec<u8>)>) -> (snapshot::Window, Option<CropData>) {
+fn make_crop(p: &PlanSource, manifest: &TileManifest, obs: &Observation, file: String, px: u32, files: &mut Vec<(String, Vec<u8>)>) -> (snapshot::Window, Option<CropData>) {
     let win = snapshot::window(obs.x_norm, obs.y_norm, manifest.width_pt, manifest.height_pt);
-    let crop = snapshot::crop_level(manifest)
-        .map(|level| snapshot::crop(&p.tiles_dir, level, &win))
+    let crop = snapshot::crop_level(manifest, px)
+        .map(|level| snapshot::crop(&p.tiles_dir, level, &win, px))
         .transpose()
         .unwrap_or_else(|e| {
             log::warn!("observation {}: crop failed ({e}); shown without", obs.display_ref);
@@ -380,7 +381,7 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         let started = Instant::now();
         let (crop, overview) = match plan.and_then(|(p, m)| m.as_ref().map(|m| (*p, m))) {
             Some((p, manifest)) => {
-                let (win, crop) = make_crop(p, manifest, obs, format!("img/crop-{i}.png"), &mut files);
+                let (win, crop) = make_crop(p, manifest, obs, format!("img/crop-{i}.png"), snapshot::CROP_PX, &mut files);
                 let overview = overviews
                     .entry(p.plan.id.clone())
                     .or_insert_with(|| match snapshot::overview(&p.tiles_dir, manifest) {
@@ -455,7 +456,7 @@ pub fn prepare(data_dir: &Path, src: ReportSource) -> Result<ReportInput> {
         .enumerate()
         .map(|(k, o)| {
             let crop = match plans.get(o.plan_id.as_str()).and_then(|(p, m)| m.as_ref().map(|m| (*p, m))) {
-                Some((p, manifest)) => make_crop(p, manifest, o, format!("img/closed-crop-{k}.png"), &mut files).1,
+                Some((p, manifest)) => make_crop(p, manifest, o, format!("img/closed-crop-{k}.png"), snapshot::CLOSED_CROP_PX, &mut files).1,
                 None => None,
             };
             if crop.is_none() {

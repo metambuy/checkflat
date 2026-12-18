@@ -357,29 +357,34 @@ fn each_closed_entry_has_its_crop_with_the_pin_label_and_no_photo_or_overview() 
 }
 
 /// The crop is one function for both sections: the same observation open and closed gets the same
-/// bytes and the same pin, and a closed observation of an unprepared plan shows the placeholder.
+/// window, the same pin and the same aspect, but a closed one is 600 px on its long side and an
+/// open one 800 (D-033: the closed section grows for the project's life and the compile holds
+/// every crop).
 #[test]
-fn a_closed_crop_is_the_same_image_as_the_open_one() {
+fn a_closed_crop_is_the_same_window_at_600_px_and_the_open_one_at_800() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let w = world(data);
     with_tiles(&w, data);
     let crop_of = |input: &checkflat_report::ReportInput, section_closed: bool, ref_: &str| {
-        let (file, pin) = if section_closed {
-            let c = input.data.closed.iter().find(|c| c.display_ref == ref_).unwrap().crop.clone().unwrap();
-            (c.file.clone(), (c.pin_x, c.pin_y, c.aspect))
+        let c = if section_closed {
+            input.data.closed.iter().find(|c| c.display_ref == ref_).unwrap().crop.clone().unwrap()
         } else {
-            let c = input.data.observations.iter().find(|o| o.display_ref == ref_).unwrap().crop.clone().unwrap();
-            (c.file.clone(), (c.pin_x, c.pin_y, c.aspect))
+            input.data.observations.iter().find(|o| o.display_ref == ref_).unwrap().crop.clone().unwrap()
         };
-        (input.files.iter().find(|f| f.0 == file).unwrap().1.clone(), pin)
+        let png = input.files.iter().find(|f| f.0 == c.file).unwrap().1.clone();
+        let img = image::load_from_memory(&png).unwrap();
+        ((c.pin_x, c.pin_y, c.aspect), image::GenericImageView::dimensions(&img))
     };
     let closed = prepare(data, collect_in(&w, data, Lang::Pt, None)).unwrap();
-    let before = crop_of(&closed, true, "LAM-A-02");
+    let (pin_closed, (cw, ch)) = crop_of(&closed, true, "LAM-A-02");
+    assert_eq!(cw.max(ch), 600, "closed: {cw}×{ch}");
     // Visita 3 is open: reopen a2 there (it was closed in Visita 3 itself, an undo) and compare.
     observations::reopen(&w.conn, &w.ids["a2"]).unwrap();
     let open = prepare(data, collect_in(&w, data, Lang::Pt, None)).unwrap();
-    assert_eq!(crop_of(&open, false, "LAM-A-02"), before, "same bytes, same pin, same aspect");
+    let (pin_open, (ow, oh)) = crop_of(&open, false, "LAM-A-02");
+    assert_eq!(ow.max(oh), 800, "open: {ow}×{oh}");
+    assert_eq!(pin_open, pin_closed, "same pin, same aspect");
 }
 
 /// The audit (Martín, 2026-12-17): `resolved_at` is the only thing that makes an observation
@@ -488,7 +493,9 @@ fn closed_reopened_and_closed_again_is_reported_by_the_visit_it_is_made_in() {
         let f = &r3.data.observations[0].crop.as_ref().unwrap().file;
         r3.files.iter().find(|x| &x.0 == f).unwrap().1.clone()
     };
-    assert_eq!(open_crop, closed_crop, "the same observation, the same crop, open or closed");
+    // The same window, at 800 px open and 600 px closed (the other test checks the sizes).
+    let (open_img, closed_img) = (image::load_from_memory(&open_crop).unwrap(), image::load_from_memory(&closed_crop).unwrap());
+    assert!(image::GenericImageView::dimensions(&closed_img).0 < image::GenericImageView::dimensions(&open_img).0);
     // English says it in English.
     assert_eq!(report(Lang::En).data.observations[0].reopened, "Reopened · closed in visit 2 · 10.12.2026");
     visits::close(&conn, &v3.id).unwrap();
