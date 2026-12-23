@@ -270,6 +270,15 @@ export function asAppError(e: unknown): AppError {
   return isAppError(e) ? e : { code: "internal", message: String(e) };
 }
 
+/** The counts of a report and the memory they are estimated to need; `over` = past the phone's limit (D-034). */
+export interface ReportEstimate {
+  open: number;
+  photos: number;
+  closed: number;
+  mb: number;
+  over: boolean;
+}
+
 export const api = {
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   getProject: (id: string) => invoke<Project>("get_project", { id }),
@@ -330,6 +339,8 @@ export const api = {
   /** Writes the project's report PDF (one run at a time: `report_busy`). `timeZone`: IANA name of the device's zone; `utcOffsetMin`: its current offset (fallback). */
   generateReport: (projectId: string, lang: "en" | "pt", timeZone: string, utcOffsetMin: number, fractions: string[] | null) =>
     invoke<ReportResult>("generate_report", { projectId, lang, timeZone, utcOffsetMin, fractions }),
+  /** What the report of these fractions would need; freezes no number (D-034). */
+  reportEstimate: (projectId: string, fractions: string[] | null) => invoke<ReportEstimate>("report_estimate", { projectId, fractions }),
   /** The project's reports, newest first (D-030). */
   listReports: (projectId: string) => invoke<ReportInfo[]>("list_reports", { projectId }),
   /** Deletes a report: its PDF, metadata and share copies. */

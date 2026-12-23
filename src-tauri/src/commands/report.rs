@@ -13,6 +13,7 @@ use std::time::Instant;
 use checkflat_core::clock;
 use checkflat_core::i18n::Lang;
 use checkflat_core::reports::{self, NewReport, ReportMeta};
+use checkflat_report::estimate::{self, Estimate};
 use checkflat_report::{self as report, Stats};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -89,6 +90,13 @@ pub(crate) fn refuse_while_generating(project_id: &str) -> AppResult<()> {
 #[tauri::command]
 pub fn report_running() -> Option<Running> {
     generating_slot().clone()
+}
+
+/// The memory the report of these fractions would need, for the question before a large one (D-034).
+/// Freezes nothing.
+#[tauri::command]
+pub async fn report_estimate(app: AppHandle, project_id: String, fractions: Option<Vec<String>>) -> AppResult<Estimate> {
+    run_db_with(app, move |c, _| estimate::estimate(c, &project_id, fractions.as_deref())).await
 }
 
 /// `lang`: `en` | `pt` (chosen at generation time); `time_zone`: the device's IANA zone name;

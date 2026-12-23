@@ -6,6 +6,7 @@
 pub mod annotate;
 pub mod data;
 pub mod engine;
+pub mod estimate;
 pub mod snapshot;
 pub mod time;
 

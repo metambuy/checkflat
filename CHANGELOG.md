@@ -1,5 +1,13 @@
 # Changelog
 
+## Sprint 8a: 2026-12-23 (memory question before a large report, codes missing from the fraction list, Windows release check; D-034)
+- **A question before a large report (Android).** When the report is estimated to need more memory than the phone may have, Gerar relatório asks first: "Relatório grande: 56 em aberto com 168 fotografias e 95 fechadas. Pode faltar memória neste telemóvel. Para o reduzir, deixe frações de fora e faça mais do que um relatório." [Cancelar] [Gerar mesmo assim]. It never blocks, and Cancelar fixes no numbers. The advice about fractions shows only when leaving one out would help. No question on the computer.
+- **Fix:** a fraction code that observations have but the project's list lacks (possible after an import) can be chosen for a report; it used to be refused as unknown.
+- **Fix:** for such a code, a number deleted after a report is never given out again, and its numbers lock the choice between numbering per project and per fraction.
+- **CI:** the Windows installer is checked, like the APK, to contain no dev-seed code. The check opens the installer and reads the program inside it.
+- `spikes/pss-app-fast.sh` no longer leaves its loop running on the phone.
+- **No database migration.** Tests: Rust 231 (was 222), frontend 201 (was 197). Emulator checks A1 to A6 in D-034. P30 measurement of the estimate pending. Windows pending the preview.
+
 ## Sprint 7d: 2026-12-17 (closed observations with the plan crop, reopen in a later visit; D-033)
 - **Reabrir in a later visit, with the same number** (the client's answer of 2026-12-17). A resolved observation can be reopened in any open visit: it becomes open again, is carried over and keeps its number. In the visit that resolved it, Reabrir still acts at once; for one resolved in an earlier visit the app asks first ("Reabrir LAM-A-01? Foi resolvida na Visita 2 (10.12.2026). Volta a ficar em aberto, com o mesmo número."), then starts a visit if none is open or asks about an old one, as Resolver does. Cancelling either step changes nothing. Every resolved row and pin now has Reabrir.
 - **Only the last closure is kept.** While it is open again the observation remembers the visit that had closed it ("reaberta · resolvida na Visita 2" in the list). Closing it again replaces that. The visit that reopened it is not recorded, so a visit with only a reopening can still be cancelled. **No database migration.**
