@@ -1362,5 +1362,16 @@ Seen and left as it is:
 3. **Compile the closed section in chunks** (D-024's contingency): compile the open part and the closed section as separate documents, evicting between them, and join the PDFs; the page numbers, the cover's counts and the "n/N" footer need a second pass. It removes the straight line for good but costs a join step and the work to test it.
 I would do 1 now-ish, 2 only if a real project gets near the line, and 3 only if 2 finds nothing.
 
+**Code review of 7d (Open Code Review, one run per code commit: `ef97ed2`, `5f79f25`, `5f22ef6`, `9a62c49`, `1f84824`; 2026-12-23): 3 findings, all in the app commit `5f22ef6`, each checked against the code at `cdeaa24`. None is a defect: 2 rejected, 1 left on purpose, no code change. The three extra checks below confirmed.**
+- **Rejected (2):**
+  - `PlanScreen.svelte:222`, the fallback that answers "yes" when `reopenAsk` is null: it cannot reopen anything. `VisitGate` and `ReopenAsk` are mounted side by side, unconditionally, so without the question there is no gate either, and without the gate the reopening never runs. The same line in `ObservationListScreen.svelte:151` (not in the finding) holds for the same reason.
+  - `PlanScreen.svelte:459`, the `selectedAction === null` branch as dead code: it never shows, but it narrows the type for `reopenTapped(selectedAction)`. With the suggested change `svelte-check` fails (`null` is not assignable; tried in a scratch copy).
+- **Left on purpose (1):** `reopen.ts:26`, `reopenFlow` can return "cancelled" while the gate's dialog is still open. True, but both screens discard the value, and the reopening still runs only after the user confirms. The suggested comment ("`gate` must not resolve until `go` has been called or skipped") states a rule the real gate does not follow. A future caller that needs the outcome must change this first.
+- **The extra checks, confirmed:**
+  - A reopened observation (`resolved_at` NULL, `resolved_visit_id` kept) is open everywhere: every use of the two columns in the core, the report and the app was read again; open or closed always goes by `resolved_at`, and the kept visit only feeds the "Reaberta" texts.
+  - The dev seed command cannot reach release builds: it is compiled only with `debug_assertions` or the `dev-seed` feature, and CI's release builds have neither. The APK guard passed on this head (run 117). **The guard covers Android only:** the Windows installer has the same compile-time protection but no check of the finished file. That is older than 7d; listed in plan §4, Sprint 8.
+  - Closed crops are 600 px and open ones 800 px (`CLOSED_CROP_PX`, `CROP_PX`), checked on the images by a test.
+- **Tests run for the review:** core `visits` 14, report `closed` 13 (1 ignored), frontend 197, `pnpm check` 0 errors.
+
 **Pending.**
 - Windows: CI only, pending the preview. Client question 5 is open (the default stays).
