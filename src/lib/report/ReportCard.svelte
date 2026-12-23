@@ -5,10 +5,11 @@
   // report until the user deletes it (`ReportHistory`). The run outlives this component
   // (`jobs.ts`), so leaving the screen and coming back shows it again; after a page reload the
   // backend's run is adopted as a job (`adoptRun`) and the history is read again when it ends.
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { api, asAppError, deviceTimeZone, utcOffsetMin, type AppError, type FractionCount, type ReportEstimate, type ReportInfo, type ReportResult } from "../api";
   import { lang, t, type Lang } from "../i18n.svelte";
   import { devlog, SPIKES } from "../devlog";
+  import { pushBackHandler } from "../nav.svelte";
   import { isAndroid } from "../platform";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import { adoptRun } from "./adopt";
@@ -32,6 +33,13 @@
   /** A Generate waiting for its estimate, and the question when the phone may lack the memory (D-034). */
   let checking = $state(false);
   let large = $state<ReportEstimate | null>(null);
+  /** The screen was left: a Generate still waiting for its estimate is dropped, not started unasked. */
+  let left = false;
+  onDestroy(() => (left = true));
+  // Back closes the question and stays on the project.
+  $effect(() => {
+    if (large) return pushBackHandler(() => ((large = null), true));
+  });
   let summaryCodes: string[] | null = null;
 
   const choice = $derived(hasChoice(summary));
@@ -106,7 +114,7 @@
     } finally {
       checking = false;
     }
-    if (!large) generate();
+    if (!large && !left) generate();
   }
 
   function generate() {
