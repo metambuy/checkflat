@@ -6,10 +6,13 @@
   // (`jobs.ts`), so leaving the screen and coming back shows it again; after a page reload the
   // backend's run is adopted as a job (`adoptRun`) and the history is read again when it ends.
   import { onMount } from "svelte";
-  import { api, asAppError, deviceTimeZone, utcOffsetMin, type AppError, type FractionCount, type ReportInfo, type ReportResult } from "../api";
+  import { api, asAppError, deviceTimeZone, utcOffsetMin, type AppError, type FractionCount, type ReportEstimate, type ReportInfo, type ReportResult } from "../api";
   import { lang, t, type Lang } from "../i18n.svelte";
   import { devlog, SPIKES } from "../devlog";
+  import { isAndroid } from "../platform";
+  import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import { adoptRun } from "./adopt";
+  import { largeReport, largeReportKey } from "./large";
   import { runningJob, startJob } from "./jobs";
   import { canGenerate, hasChoice, selectedClosed, selectedCount, selectionArg, sync, toggle } from "./selection";
   import ReportHistory from "./ReportHistory.svelte";
@@ -26,6 +29,9 @@
   /** The Fractions summary the chips come from, and which of them are chosen. */
   let summary = $state<FractionCount[]>([]);
   let selected = $state<Set<string>>(new Set());
+  /** A Generate waiting for its estimate, and the question when the phone may lack the memory (D-034). */
+  let checking = $state(false);
+  let large = $state<ReportEstimate | null>(null);
   let summaryCodes: string[] | null = null;
 
   const choice = $derived(hasChoice(summary));
@@ -91,7 +97,20 @@
     })();
   });
 
+  /** Generate was tapped: a report the phone may lack the memory for asks first. */
+  async function askGenerate() {
+    checking = true;
+    const fractions = arg;
+    try {
+      large = await largeReport({ isAndroid, estimate: () => api.reportEstimate(projectId, fractions), warn: (e) => devlog(`report: no estimate (${asAppError(e).message})`) });
+    } finally {
+      checking = false;
+    }
+    if (!large) generate();
+  }
+
   function generate() {
+    large = null;
     skippedPhotos = 0;
     timings = null;
     const l = reportLang;
@@ -109,9 +128,9 @@
     <div class="fractions" role="group" aria-label={t("report.fractions_select")}>
       <span class="muted label">{t("report.fractions_select")}</span>
       <div class="chips">
-        <button type="button" class="chip" class:on={allOn} aria-pressed={allOn} disabled={generating} onclick={() => (selected = new Set(summary.map((f) => f.code)))}>{t("observations.all")}</button>
+        <button type="button" class="chip" class:on={allOn} aria-pressed={allOn} disabled={generating || checking} onclick={() => (selected = new Set(summary.map((f) => f.code)))}>{t("observations.all")}</button>
         {#each summary as f (f.code)}
-          <button type="button" class="chip" class:on={selected.has(f.code)} aria-pressed={selected.has(f.code)} disabled={generating} onclick={() => (selected = toggle(summary, selected, f.code))}>{chipLabel(f.code)}</button>
+          <button type="button" class="chip" class:on={selected.has(f.code)} aria-pressed={selected.has(f.code)} disabled={generating || checking} onclick={() => (selected = toggle(summary, selected, f.code))}>{chipLabel(f.code)}</button>
         {/each}
       </div>
       <p class="muted count" aria-live="polite">{selected.size === 0 ? t("report.nothing_selected") : closed > 0 ? t(closed === 1 ? "observations.open_closed_one" : "observations.open_closed", { open: count, closed }) : countLabel(count)}</p>
@@ -120,12 +139,12 @@
   <div class="row controls">
     <label class="lang">
       <span class="muted">{t("report.language")}</span>
-      <select bind:value={reportLang} disabled={generating}>
+      <select bind:value={reportLang} disabled={generating || checking}>
         <option value="en">{t("lang.en")}</option>
         <option value="pt">{t("lang.pt")}</option>
       </select>
     </label>
-    <button class="primary" onclick={generate} disabled={generating || !canGenerate(summary, selected)}>{t("report.generate")}</button>
+    <button class="primary" onclick={askGenerate} disabled={generating || checking || !canGenerate(summary, selected)}>{t("report.generate")}</button>
   </div>
   {#if generating}
     <div class="progress" aria-live="polite">
@@ -136,6 +155,14 @@
   {#if skippedPhotos > 0}<p class="muted">{t("report.skipped_photos", { count: skippedPhotos })}</p>{/if}
   {#if timings}<p class="muted timings"><code>{timings}</code></p>{/if}
 </section>
+
+<ConfirmDialog
+  open={large !== null}
+  message={large ? t(largeReportKey(summary, selected), { open: large.open, photos: large.photos, closed: large.closed }) : ""}
+  confirmLabel={t("report.generate_anyway")}
+  onconfirm={generate}
+  oncancel={() => (large = null)}
+/>
 
 <ReportHistory {projectId} {reports} {loaded} busy={generating} onchanged={loadHistory} {onerror} />
 

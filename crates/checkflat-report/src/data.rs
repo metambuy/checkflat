@@ -71,7 +71,7 @@ impl ReportSource {
 /// carried by its observations: the chips the card offers, [`fractions::known`]; matched like
 /// everywhere, Unicode case-insensitively), no duplicates, in natural order. An empty
 /// selection or an unknown code is refused: a report of nothing, or of a typo, is a mistake.
-fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> Result<Vec<String>> {
+pub(crate) fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> Result<Vec<String>> {
     if codes.is_empty() {
         return Err(CoreError::Validation("no fraction selected".into()).into());
     }
@@ -89,6 +89,11 @@ fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> R
     }
     out.sort_by(|a, b| refs::fraction_cmp(a, b));
     Ok(out)
+}
+
+/// Whether a report of this (resolved) selection includes the observation; `None` = all fractions.
+pub(crate) fn in_selection(selection: Option<&[String]>, o: &Observation) -> bool {
+    selection.is_none_or(|sel| sel.iter().any(|c| c.to_lowercase() == o.fraction.to_lowercase()))
 }
 
 /// `zone`: IANA time-zone name of the device; `utc_offset_min`: its current offset (fallback);
@@ -123,9 +128,7 @@ fn read_source(conn: &Connection, data_dir: &Path, project_id: &str, lang: Lang,
         .collect();
     // The same selection and the same order for the open and the closed observations.
     let select = |mut list: Vec<Observation>| {
-        if let Some(sel) = &selection {
-            list.retain(|o| sel.iter().any(|c| c.to_lowercase() == o.fraction.to_lowercase()));
-        }
+        list.retain(|o| in_selection(selection.as_deref(), o));
         list.sort_by(|a, b| refs::fraction_cmp(&a.fraction, &b.fraction).then(a.seq.cmp(&b.seq)).then_with(|| a.id.cmp(&b.id)));
         list
     };
