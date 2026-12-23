@@ -1375,3 +1375,49 @@ I would do 1 now-ish, 2 only if a real project gets near the line, and 3 only if
 
 **Pending.**
 - Windows: CI only, pending the preview. Client question 5 is open (the default stays).
+
+## D-034: Sprint 8a: memory question before a report, codes with no fraction row, Windows release check (2026-12-23)
+**Context.** Report memory grows in a straight line with the project (D-033: 1.37 MB per closed entry on the P30, limit 650 MB). Two review findings had to be fixed before the archive of 8b (D-030 finding 4, D-031 finding 8). The Windows installer had no check for the dev seed command. Approved plan: `docs/sprint-8-plan.md`, Part 8a. Branch `sprint-8a`, PR #16. **No database migration** (schema v4).
+
+**Martín's decisions at approval (2026-12-23):** exporting freezes the project's numbers and the confirmation says so (8b); the confirmation of Substituir says that changes made on that computer are replaced (8b); the S2 summary table goes to the backlog as a client question.
+
+**1. The memory question.**
+- **Estimate** (`checkflat-report/src/estimate.rs`): `317 + 1.1 × open + 0.9 × photos + 1.37 × closed + 2.2 × (plans − 1)` MB, asked past **650**. It is within 1% of the three D-033 runs with 600 px closed crops (tested). With 56 open and 168 photos it asks from 88 closed entries. **Measured:** the base and the closed entry. **Inferred:** the split between an open entry and its photos, and the cost of a further plan. It follows D-029's peak rule; the worst case of D-033 is about 28 MB higher. So it is a warning, not a guarantee. Fit it again when a crop or photo size changes.
+- **It reads counts only** and shares the selection code with the report (`resolve_selection`, `in_selection`). It freezes nothing, so Cancelar leaves the numbers as they were.
+- **It warns and never blocks.** Android only: no limit is known for the computer. If the estimate fails, the report goes on without a question (the reason is logged in dev builds only).
+- The advice to leave fractions out shows only when more than one chosen fraction has something to print.
+- **Back closes the question** and stays on the project (`pushBackHandler`). Leaving the project while the estimate is read drops that Generate.
+
+**2. Codes that observations carry but the fraction list lacks** (only an import can make them; the app always adds the row).
+- `fractions::known` accepts such a code, so the chip the card already shows can be used in a report.
+- `fractions::ensure` keeps the spelling the observations have and starts the new row's counter after their highest number.
+- `delete_pin` in a frozen sequence first makes the counter cover the numbers the sequence has, adding the row if it is missing. **Wider than the plan:** it also corrects a row (or the project's own counter) that exists but is too low, because an import could bring that too and the effect is the same.
+- `scope_locked` is now also true when the project has an observation or a frozen sequence. The rule of D-031 stays: a project whose numbers were all deleted before any report can still change its scope.
+
+**3. The Windows installer check** (`scripts/check-windows-release.sh`, a step after the build). The installer is compressed, so the script unpacks it with 7-Zip and searches `checkflat.exe`. It fails closed: failed unpack, no `checkflat.exe` or more than one, or the control string `update_observation` not found. **Proved in both directions:** run 120, a throwaway branch built with `--features dev-seed`, failed at exactly this step ("dev_seed_observations found in checkflat.exe") and the branch was deleted; run 122 passed ("checkflat.exe (30540800 bytes) has update_observation and no dev_seed_observations").
+
+**4. `spikes/pss-app-fast.sh`** ends its loop on the device when it ends (a pid file and a trap; a loop whose cable was pulled stops within 30 minutes). Checked on the emulator: nothing left after SIGTERM.
+
+**Tests: Rust 231 (222 on `main`, 4 ignored), frontend 201 (197).** `pnpm check` and clippy `-D warnings` clean. **Mutation-checked**, each fails at least one test: selection by the list only; no counter cover on a frozen delete; cover for a missing row only; a new row starting at 1; the lock without observations; the lock without freezes; a higher limit; an estimate that ignores the selection; a question on the computer; no question at all. The Back handler has no unit test (emulator only).
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-23).** Data backed up first, outside the repository. Installed over the 7d build: `user_version` 4, `integrity_check` ok, 79 observations. New project "Sprint 8a A": 56 open with 168 photos (A, B, PC) and 95 closed (`ZC`).
+
+| # | Check | Result |
+|---|---|---|
+| A1 | "Sprint 7d E2" (3 open, 1 closed): Gerar | ✅ no question, report made |
+| A2 | "Sprint 8a A", all fractions (estimate 660 MB): Gerar | ✅ the question in PT and EN with 56, 168 and 95. Cancelar and Escape: no run, no report, no frozen sequence. Gerar mesmo assim: report made (84 pages), `ZC` frozen with the rest |
+| A3 | the same with `ZC` left out (estimate 530 MB) | ✅ no question; 57 pages; only A, B and PC frozen |
+| A4 | 360 CSS px, font scale 1.5 | ✅ no horizontal overflow, both buttons inside the card; display reset |
+| A5 | the `ZC` row deleted from the database, app restarted | ✅ the chip is there and its report is made (28 pages); after deleting `LAM-ZC-95` the row is back with its counter at 96 and the next number is `LAM-ZC-96`; the scope is locked |
+| A6 | Android Back on the question | ❌ then ✅: Back also left the project; fixed (above) and checked again: the first Back closes the question, the second leaves the project |
+
+Seen and left as it is: the other confirmations on the project and projects screens (delete a report, a plan, a project) have no Back handler either, so there Back leaves the screen, or on the projects list the app, without confirming anything. Nothing is deleted by it.
+
+**P30 measurement: prepared, not run (waits for Martín's go).**
+- **Build:** `spikes/out/p30-8a/checkflat-devseed-122.apk` (gitignored), `dev-seed` with `VITE_SPIKES=1`, versionCode 122, CI key (certificate `2273d7f4…`). Built from `d9b0048`, the app code of the PR. **Different from the plan:** versionCode 122 instead of the installed one, because the phone was not attached. It is above every earlier CI build and not above the PR's own, so `adb install -r` works in both directions of the swap and no data is lost.
+- **Steps:** (1) read the installed versionCode (must be ≤ 122), install with `-r`; (2) open "Perf A1 4a" (rebuild it as in D-033 if it is gone), and with Dev → Seed add closed observations until `ZC` has 95; (3) each run from a force-stop, the A1 plan opened, zoomed and panned, then `spikes/report-peak.sh <serial> <label> <estimate>` and Gerar; (4) the PR's CI APK back with `-r`.
+- **Runs:** fraction A alone (about 19 open and 57 photos: ≈ 389 MB) and everything (56 open, 95 closed: ≈ 660 MB, with the question), twice each. The estimate is recomputed from the real counts. **Pass:** within ±30 MB. Outside it, refit before the merge.
+- `spikes/report-peak.sh` applies D-029's peak rule to the two samplers. Rehearsed on the emulator with a small report; the emulator's number says nothing about the P30.
+- **By touch (Martín):** the question, Cancelar, leaving a fraction out.
+
+**Pending.** The P30 measurement above; Windows by hand (the preview).
