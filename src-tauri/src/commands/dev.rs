@@ -54,10 +54,13 @@ fn seed_annotation(n: u32) -> Annotation {
 /// Creates `count` observations on `plan_id` through the normal save path, three photos each
 /// (copies of photos already in the project — or, in a fresh project, of other projects' — re-staged), pseudo-random positions including
 /// corners, cycling fractions, long PT descriptions, and capture times on both sides of the 2026-10-25 DST change;
-/// with `annotate`, shapes on every photo (the end-of-Sprint-4 re-measure, D-026).
+/// with `annotate`, shapes on every photo (the end-of-Sprint-4 re-measure, D-026). With `closed`,
+/// every observation goes in its own fraction `ZC` and is resolved at once: the closed section of
+/// the report, with its plan crops, for the Sprint 7d re-measure (D-033). A report of the other
+/// fractions only is the same set as without them.
 /// The 50-observation fixture for the report measurements (D-024).
 #[tauri::command]
-pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, annotate: bool) -> AppResult<u32> {
+pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, annotate: bool, closed: bool) -> AppResult<u32> {
     run_db(app, move |c, dir| {
         let plan = plans::get(c, &plan_id)?;
         let project = projects::get(c, &plan.project_id)?;
@@ -73,6 +76,9 @@ pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, 
             if codes.len() < 3 && !codes.iter().any(|x| x.eq_ignore_ascii_case(default)) {
                 codes.push(default.to_string());
             }
+        }
+        if closed {
+            codes = vec!["ZC".to_string()];
         }
         // The project's own photos; a fresh project has none, so it borrows up to ten from any other
         // project (the copies are re-encoded and stamped, so they are new files either way).
@@ -110,7 +116,10 @@ pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, 
                 })
                 .collect::<Result<_, CoreError>>()?;
             let text = format!("{} {}", TEXTS[(i as usize) % TEXTS.len()], i + 1);
-            observations::create_observation(c, dir, &plan.id, x, y, &codes[i as usize % codes.len()], &text, &staged)?;
+            let created = observations::create_observation(c, dir, &plan.id, x, y, &codes[i as usize % codes.len()], &text, &staged)?;
+            if closed {
+                observations::resolve(c, &created.id)?;
+            }
         }
         Ok(count)
     })

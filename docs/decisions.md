@@ -1223,3 +1223,155 @@ Items 3 and 5 are races, covered by the unit tests only.
 **Backlog (from finding 3).** `visits::discard_unreported` reads the project's report history, which is files, before it deletes the visit. A report still being written when the visit is cancelled is not seen: it could name a visit that no longer exists, and the next visit would take its number again, which is what the check is there to prevent. The window is a visit cancelled during a report run. Closing it needs a lock shared by report generation and `discard_visit` (or refusing the discard while a report runs); it cannot go inside the SQL transaction, because reports are files. Not built, and not in Sprint 7d unless asked.
 
 **Pending.** The Windows installer is CI only, pending the preview. Client question 5 is open (the default stays).
+
+
+## D-033: Sprint 7d: plan crop in the closed section, reopen in a later visit (2026-12-17 …)
+**Context.** The client's answers of 2026-12-17 (plan §0, D-032, questions 2 and 3): the report's closed section gets **the plan crop (still no photos)**, and **a closed problem that comes back is reopened with the same number, also in a later visit**. D-032 built the opposite of both on purpose (the defaults): a text-only closed section, and Reabrir only in the visit that resolved the observation. Approved plan: `docs/sprint-7-plan.md`, Part 7d. Branch `sprint-7d`. **No database migration** (the schema stays at v4), so no migration super review.
+
+**Martín's decisions at approval (2026-12-17):**
+1. **Only the last closure is kept.** No new table. The alternative (every closure and reopening kept) would have been migration 5 and a super review.
+2. **The "Reaberta · fechada na Visita N" line stays** on a reopened observation in the open list.
+3. **Audit** every query and UI check that reads `resolved_visit_id` (below), with a test that reopens in a later visit and checks each of them.
+4. **For Sprint 8:** the archive must carry this rule (below).
+5. Stop before the P30 re-measure and show the E5 PDF.
+
+**The rule.** **Open or closed is `resolved_at` alone.** Reopening in a later visit clears `resolved_at` and **keeps `resolved_visit_id`**, the visit that had closed it:
+
+| State | `resolved_at` | `resolved_visit_id` |
+|---|---|---|
+| Open, never closed | NULL | NULL |
+| Closed | the time | the visit that closed it |
+| Reopened in a later visit | NULL | the visit that had closed it |
+
+- **Reopen in the visit that resolved it** is still an undo: both columns are cleared (`NULLIF(resolved_visit_id, open visit)`), so nothing of the resolution is left.
+- **Closing it again** overwrites the kept visit. The earlier closure then exists only in the PDFs made at the time.
+- **Not recorded:** the visit that reopened it. A visit whose only action was a reopening still counts as empty and can be cancelled (Anular); the observation stays open. Resolving by mistake in the reopening visit and then Reabrir forgets the Visita-2 note.
+- **Numbers:** the number, `seq_key`, the counters and `sequence_freeze` are not touched (7b). A reopened observation renumbers with its sequence while it is provisional, like any other.
+
+**What this replaces.** D-032's "Reabrir works only in the visit that resolved it" (`reopen_other_visit` is gone, with its texts), and its text-only closed section.
+
+**Sprint 8 (archive) must carry this rule.** An exported observation has `resolved_visit_id` and no `resolved_at` when it is open and was reopened. The import must keep both columns as they are, and nothing in it may infer "closed" from `resolved_visit_id` alone (a reader that did would close every reopened observation again). A fixture with a reopened observation belongs in the archive's round-trip test. The importer must also keep the `resolved_visit_id` link valid: if the visit travels, its number and date are what "fechada na Visita N" prints. Listed in plan §4 next to Sprint 8's must-fixes.
+
+**Outcome.**
+- **Core.**
+  - `observations::reopen`: needs an open visit (`no_open_visit`); in a later visit it clears `resolved_at` only.
+  - `visits::status`: `resolved_here` also requires `resolved_at`. A visit cancelled after a reopening makes the visit that had closed the observation the latest one again, which would have counted it as resolved there.
+  - `Observation` carries `resolvedVisitNumber` and `resolvedVisitDate` (a join in the shared SELECT). They replace the row-only number and the workaround in the list screen.
+- **Audit of every reader of `resolved_visit_id` and `resolved_at`** (found with grep, then each checked):
+
+| Reader | Goes by | A reopened observation is |
+|---|---|---|
+| `list_open_for_project` / `list_closed_for_project` (report's sections) | `resolved_at` | open |
+| `collect`'s freeze (keys of open and closed lists) | those lists | frozen as an open one |
+| Cover "Fechadas nesta visita" (`closed_here`) | the closed list, then `resolved_visit_id = this visit` (now also `resolved_at` set, explicitly) | not listed |
+| Closed section's "Fechada na Visita N" | closed list only | not there |
+| Open entry's "Reaberta" line | `resolved_at` NULL and a kept visit | the line |
+| `visits::status`: `carried_open`, `open_total` | `resolved_at IS NULL` | open |
+| `visits::status`: `resolved_here` | **fixed: also `resolved_at IS NOT NULL`** | not counted |
+| `visits::status`: `new_here` | `created_visit_id` | unchanged |
+| `visits::discard` (empty check) | `created_visit_id`, or a resolved observation of this visit (**now also `resolved_at`**) | not "used by" the kept visit. In practice a kept visit is always an earlier, closed one, which cannot be discarded anyway, so this is defence in depth |
+| `fractions::summary` counts | `resolved_at` | open |
+| List filters (Em aberto / Resolvidas / counts) | `resolvedAt` | Em aberto |
+| `rowAction` (button) | `resolvedAt` first | Resolver |
+| Pin colour (`PlanViewer`) | `resolvedAt` | open colour |
+| Plan pin list / pin bar "Resolvida" tag | `resolvedAt` | no tag |
+| List row's "Resolvida na Visita N" | `resolvedAt` set | not shown; "reaberta · resolvida na Visita N" instead |
+
+- **Report.**
+  - One crop function (`make_crop`) for the open and the closed observations: the same window, level, 16 greys and blue pin with the app's label; 800 px for an open observation and, since the second P30 re-measure below, **600 px for a closed one** (`CLOSED_CROP_PX`). A closed entry has no photo and no overview; a plan not prepared on the device shows the existing placeholder and counts in `without_snapshot`. `Stats` gains `closed` (crops printed).
+  - **Closed entry layout** (`report.typ`): rule, ID and plan title, then the 80 mm crop on the left and the description with the opened and the closed line (on two lines: together they are wider than the column) on the right. A description taller than the crop goes below it at full width. Kept whole on a page up to `KEEP_MAX_CLOSED` = 240 mm (the body is 261 mm), so two short entries fit a page; a taller entry may break after its header and crop, which stay together. The long-description flow of the 7c review still works.
+  - **Cover and closed section for an observation closed in V2, reopened in V3, closed in V4** (checked in a Rust test and on the emulator): a report made in V2 lists it on the cover and says "Fechada na Visita 2"; in V3 it is among the open ones with "Reaberta · fechada na Visita 2 · 10.12.2026" and not on the cover; in V4 it is on the cover and says "Fechada na Visita 4"; in V5 it is only in the closed section.
+- **App (EN/PT).** Reabrir is on every resolved row and pin. In the visit that resolved it, it acts at once (the undo). For one resolved earlier, or with no visit open: a question ("Reabrir LAM-A-01? Foi resolvida na Visita 2 (10.12.2026). Volta a ficar em aberto, com o mesmo número."), then the visit gate (the start dialog when no visit is open, or the "Continuar a Visita N…" question), then the reopening. The question comes first because Resolver does not undo a reopening: it would record a new closure on this visit's cover. Cancelling the question or the gate changes nothing (`visit/reopen.ts`, a pure flow). The list row says "reaberta · resolvida na Visita 2"; Android Back closes the question on the plan.
+- **Dev seed.** `dev_seed_observations` gains `closed`: the observations go in their own fraction `ZC` and are resolved at once (the Dev → Seed screen has a checkbox). A report of the other fractions is the same set as without them. Used for E5 and for the P30 re-measure.
+- **Tests: Rust 222 (214 on `main`), frontend 197 (191).** `pnpm check`, `cargo test --workspace --all-features` and clippy `-D warnings` clean.
+  - `tests/visits.rs` (core): the same-visit undo; close, reopen, close and reopen across four visits (columns, number, `resolvedVisitNumber/Date`); reopen then cancel the visit (`resolved_here` 0); a frozen and a provisional sequence (number and counter unchanged, a later delete behaves as in 7b). The 7c test that expected `reopen_other_visit` is replaced.
+  - `tests/closed.rs` (report): **`a_reopened_observation_is_open_everywhere`**, the audit test: closed in V2, reopened in V3, then lists, the visit's counts, the Fractions summary, the plan's pin, `collect` and its freeze, the cover, the closed section, the "Reaberta" line and the PDF's text, each checked; the V2–V5 timeline test, including identical crop bytes open and closed; each closed entry has its labelled crop and no photo or overview; entries whole on a page, two to a page, and a long description below its crop (on the PDF's drawn images and text); the placeholder without tiles.
+  - Frontend: `rowAction`, `reopenedFrom` and the filters for a reopened observation; `visit/reopen.test.ts` (undo with no question; question, gate, reopen in order; cancelling either changes nothing; a failing reopen is not swallowed).
+- **Mutation-checked** (each fails at least one test): `resolved_here` without `resolved_at`; reopen forgetting the closing visit; the closed list by `resolved_visit_id`; the open list by `resolved_visit_id`; no closed crop; closed entries kept only up to 150 mm; no "Reaberta" line; the cover without the visit filter; Resolvidas by `resolvedVisitId`; the gate skipped in `reopenFlow`.
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-17).** The 7c data was backed up first (a tar of `projects/`, `checkflat.db`, `reports/`, kept outside the repository). Driven by DevTools over the WebView socket; screenshots with `adb exec-out screencap` of the emulator only. The P30 was not attached.
+
+| # | Check | Result |
+|---|---|---|
+| E1 | install over the 7c build | ✅ `user_version` 4, `integrity_check` ok, 64 observations, 9 visits, 7 projects as before, every old report present, no new backup file (no migration) |
+| E2 | project "Sprint 7d E2" (per fraction): Visita 1 four observations, Visita 2 resolves two, Visita 3 open (today). Resolvidas in the list: both rows have Reabrir (none in 7c). Reabrir `LAM-A-01`: the question names Visita 2 (10.12.2026); Cancelar leaves it resolved; confirm: open, same number, `resolved_visit_id` kept, the row says "reaberta · resolvida na Visita 2", counts Em aberto 3 / Resolvidas 1. On the plan, `LAM-A-02`: Reabrir, Cancelar (unchanged), Reabrir (confirm): the pin loses the `resolved` class and the pin bar's "Resolvida" tag | ✅ |
+| E3 | reports in Visita 3, 4, 5 of that project | ✅ as the table above. V3: "Fechadas nesta visita (1)" lists only what V3 closed (`LAM-A-03`); `LAM-A-01` and `-02` open with "Reaberta · fechada na Visita 2 · 10.12.2026". V4: `LAM-A-01` on the cover and "Fechada na Visita 4" (no trace of Visita 2); `LAM-A-02` still has its note. V5: no cover list; the closed section has `-01` (V4) and `-03` (V3) |
+| E4 | Reabrir with Visita 5 open and dated 19.12 (today 17.12): question, then "Continuar a Visita 5 (19.12) ou terminar e iniciar nova?"; Cancelar there changes nothing; Continuar reopens. Then with no visit open: question, then the start dialog; Cancelar changes nothing and starts no visit; Iniciar starts Visita 6 (today) and reopens | ✅ |
+| E5 | "Review PR 12" (A1 plan, tiles on the device): 4 open + 10 closed in fraction ZC, one description of 12 long lines. Report PT | ✅ 10 pages, 1,395,787 B, 13.1 s in the debug build (snapshots 3.9 s, photos 1.4 s), `closed` 10, `withoutSnapshot` 0. Pages 6–10 are the closed section, two entries a page; the long one has its text below the crop and still shares a page with the previous one. PDF shown to Martín |
+| E6 | a project with an observation closed in Visita 2 and reopened in Visita 3; Visita 3 cancelled ("Anular visita" is offered: the reopening is not recorded); force-stop, relaunch | ✅ the latest visit is Visita 2, `resolvedHere` 0, `openTotal` 1, `carriedOpen` 1; `integrity_check` ok. With the 7c `resolved_here` it would count the observation as resolved in Visita 2 |
+| E7 | 360 CSS px (`wm density 480`), font scale 1.5, PT and EN: the open list, the question, the plan's pin bar of a resolved pin; display reset afterwards | ✅ no horizontal overflow (`scrollWidth` 360); the question wraps inside its card; the bar's five buttons end at 348 px. Reabrir on a pin resolved in the open visit acts at once (the undo, no question) |
+
+Seen and left as it is:
+- At font scale 1.5 the list row's plan line is cut with an ellipsis ("reaberta · resolvi…"), as 7c's "Resolvida na Visita…" already was (single-line, fixed-height rows).
+- The start dialog's intro ("Para guardar observações é preciso uma visita. Inicie a de hoje.") is the one "+" uses; it also shows when Reabrir has to start a visit.
+- The relaunch in E6 restored a stored sheet draft of an earlier sprint's test with its visit question (unrelated, dismissed).
+
+**P30 re-measure (Huawei P30 Pro, Android 10; 2026-12-17).**
+- **Builds.** A local `dev-seed` build of `59edc40` (the PR's head, the same code as CI run 113) with **versionCode 108** and the CI key (certificate `2273d7f4…`), installed with `adb install -r` over the CI build 108 that was on the phone (no uninstall, data kept). Afterwards **CI build 113** went back with `adb install -r`: About "Versão 0.1.0 (build 113)", the Dev tab gone, the data still there.
+- **The project had to be rebuilt.** "Perf A1 4a" was no longer on the phone (it was there on 2026-12-14; I do not know when or why it went. The project list now has Uly, Tyyy, Yhgf 57, Frac and One). I made a new one of the same name: the client's A1 plan (`c-JS00-AM01`, 841 × 594 mm, from the phone's Downloads, tiles prepared), **56 open observations with 168 annotated photos** (Dev → Seed 56 with annotations: fractions A, B, PC) and **40 closed ones in fraction `ZC`** (the new seed option). Visita 1 took all 96, then it was ended and Visita 2 started, so the 40 closed ones are in the closed section only, not on the cover. **It is not the D-029 data**: that was 56 observations and 166 photos, five of them on the coloured plan 1A, which this one does not have. Run A of the new set is the baseline.
+- **Method (D-029).** Each run from a force-stop; the A1 plan opened, zoomed with `+` ×3 and panned with four swipes; Back; Generate in PT. `spikes/pss.sh` at 1.5 s (app + renderer) and `spikes/pss-app-fast.sh` (the app process, ≈ 6 samples/s) running throughout, both TSVs in `spikes/out/pss-p30-7d-*.tsv` (gitignored). A = all fractions except `ZC` (the chips A, B, PC); B = all fractions. Peak total = the fast sampler's app peak + the renderer's PSS at that moment (D-029's rule); the last column adds the largest renderer value of the run (taken while the plan was on screen) as a worst case.
+- **Order A, B, A, B, clean:**
+
+| Run | Content | Total (snapshots / photos / compile / PDF) | App peak | Peak total (D-029 rule) | Worst case | Pages, bytes |
+|---|---|---|---|---|---|---|
+| A1 | 56 open | 17.6 s (8.7 / 7.4 / 1.2 / 0.2) | 445.6 MB | **545.0 MB** | 567.9 MB | 80, 10,529,733 |
+| B1 | 56 open + 40 closed | 24.3 s (8.7 / 7.5 / 1.5 / 0.3) | 502.0 MB | **600.8 MB** | 630.0 MB | 100, 12,207,760 |
+| A2 | 56 open | 17.7 s (8.7 / 7.5 / 1.2 / 0.2) | 443.5 MB | **545.5 MB** | 570.8 MB | 80, same |
+| B2 | 56 open + 40 closed | 24.4 s (8.7 / 7.5 / 1.5 / 0.3) | 505.6 MB | **609.0 MB** | 632.4 MB | 100, same |
+| C1 | the 40 closed alone | 7.3 s (0 / 0 / 0.9 / 0.1) | 284.6 MB | 384.7 MB | 420.2 MB | 21, 1,759,435 |
+
+- **Result: B passes** (≤ 650 MB and ≤ 60 s): **≈ 609 MB and 24.4 s**, 41 MB under the limit by D-029's rule and 18 MB under it by the worst case. A, the baseline, is 545 MB and 17.7 s, against D-029's ≈ 534 MB and ≈ 21 s on the other data. The plan's estimate for B (≈ 560–570 MB, ≈ 28 s) was too low on memory and too high on time.
+- **Cost of a closed entry:** ≈ **+1.5 MB of app peak** (B − A: +58 to +62 MB for 40; C alone gives the same order), **+0.17 s**, **+42 KB** in the PDF (+1.68 MB), 2 entries to a page (+20 pages). The crops are not in the dev line's "snapshots" time (about 6.3 s of B's total is not in the four phases): the phase counters only cover the open observations.
+- **This section grows for the project's whole life**, and memory grows with it in a straight line, because the compile holds every crop. At 1.5 MB a crop, B reaches 650 MB at about **27 more closed entries (≈ 67 closed)** by the D-029 rule and at about **12 more (≈ 52 closed)** by the worst case, with 56 open observations of 3 photos each. The P30 is the slow, small-memory phone; the client's 2024–25 phone is faster and the memory is not scaled (checkflat-client-phone-targets), so the margin there is only known to be at least this one. **Martín decided on 2026-12-18 to build the first option before the merge (next section);** the options were: a smaller crop for closed entries (closed and open entries both use the 800 px crop today; a closed one prints ≈ 80 mm wide beside its text, so ≈ 600 px would still give ≈ 190 dpi and cut a crop's decoded size by about 44%), or compiling the closed section in chunks (the contingency D-024 designed). A cap on the closed entries per report would change what the client asked for.
+- **What went wrong on the way, so the numbers can be trusted.** My first runs left the samplers' on-device loops running after the host script was killed (five of them, each calling `dumpsys meminfo` continuously), which loaded the phone, two runs had the wrong chips selected and three were launched with a wrong argument. I killed the loops, added a cleanup that scans `/proc` for them (`loops left: 0` before and after each run) and discarded those runs; the table is five clean runs on a clean phone. `spikes/pss-app-fast.sh` has the same flaw (its loop outlives the script); a fix belongs in a later sprint: the script should `trap` and kill the device-side loop.
+- **P30-made PDF checked by eye** (B2, 100 pages, pulled from `Documents/`): the closed section starts on page 81, two entries a page, each with its crop and numbered pin, "Aberta na Visita 1 · 17.12.2026 / Fechada na Visita 1 · 17.12.2026" on two lines, no photos, no overview.
+- **State the phone was left in:** CI build 113; the project "Perf A1 4a" (rebuilt, 96 observations, Visita 2 open, about ten test reports of 10–12 MB in its history) stays for Martín to delete when he wants. It was not part of his data.
+
+**P30 touch checklist (plan Part 7d, section 8), CI build 113: all eight items pass** (Martín, 2026-12-18).
+
+**Closed crops at 600 px (Martín, 2026-12-18, before the merge).** `snapshot::CLOSED_CROP_PX = 600`; `crop_level`, `crop` and `make_crop` take the size, so the window, the level (4096, a 819 px window), the 16 greys and the pin are the same as for an open entry and only the resize differs. Open entries stay at 800 px. At the 80 mm the crop prints at, 600 px is ≈ 190 dpi.
+- **Tests.** `a_closed_crop_is_the_same_window_at_600_px_and_the_open_one_at_800` (same pin and aspect, the images 600 and 800 px on their long side, written with the numbers and not the constants); `crop_level` is checked for both sizes. Setting the constant back to 800 fails two tests. Rust 222 pass (4 ignored; one test renamed and rewritten, none added), `pnpm check` 0 errors, clippy `-D warnings` clean.
+- **E5 again** (emulator, debug build, "Review PR 12", 4 open + 10 closed): 10 pages, 1,264,113 B (1,395,787 before); `pdfimages` lists 10 crops of 600 × 600 and the 4 open ones of 800 × 800. Page 6 and a side-by-side at 150 dpi of the same entry (800 px, then 600 px): walls, door swings, the room outline and the numbered pin look the same; the problem is as easy to place. (This PDF came out in English, the first one in Portuguese; the layout is the same.)
+- **P30 re-measure**, the same phone, project and data as the first one (56 open with 168 photos, 40 closed in `ZC`), a local `dev-seed` build of `1f84824` (versionCode 113, CI key), `adb install -r` over the CI build 113, then CI build 116 (the PR's head, run 116: three jobs green) put back with `adb install -r`; data kept; the Dev tab is gone and the About line reads "build 116". Order A, B, A, B, then C, each from a force-stop, the same method, `loops left: 0` before and after every run.
+
+| Run | Content | Total (snapshots / photos / compile / pdf) | App peak | Peak total (D-029 rule) | Worst case | Pages, bytes |
+|---|---|---|---|---|---|---|
+| A1 | 56 open | 18.1 s (8.7 / 7.8 / 1.2 / 0.2) | 430.5 MB | 527.3 MB | 556.5 MB | 80, 10,529,799 |
+| B1 | 56 open + 40 closed | 23.6 s (8.7 / 7.6 / 1.5 / 0.2) | 485.4 MB | **582.5 MB** | 608.9 MB | 100, 11,628,350 |
+| A2 | 56 open | 18.0 s | 431.1 MB | 528.4 MB | 558.5 MB | 80 |
+| B2 | 56 open + 40 closed | 23.5 s (8.7 / 7.4 / 1.5 / 0.2) | 485.1 MB | **582.6 MB** | 610.4 MB | 100, same |
+| C1 | the 40 closed alone | 6.4 s | 274.2 MB | 371.3 MB | 394.1 MB | 21, 1,128,341 |
+
+| Per closed entry, 56 open beside it | 800 px (first re-measure) | 600 px | Change |
+|---|---|---|---|
+| B, peak total (D-029 rule) | 600.8 / 609.0 MB | 582.5 / 582.6 MB | −18 to −26 MB |
+| B, worst case | 630.0 / 632.4 MB | 608.9 / 610.4 MB | −21 to −22 MB |
+| B − A, peak total | +59.7 MB for 40 → **1.49 MB** each | +54.7 MB → **1.37 MB** each | −8% |
+| B − A, worst case | +61.9 MB → 1.55 MB each | +52.2 MB → 1.30 MB each | −16% |
+| B − A, app peak | 1.48 MB each | 1.36 MB each | −8% |
+| time of B | 24.3 / 24.4 s (0.17 s per entry) | 23.6 / 23.5 s (0.14 s per entry) | −0.8 s |
+| PDF of B | 12,207,760 B (42 KB per entry) | 11,628,350 B (27 KB per entry) | −35% per entry |
+
+- **How many closed entries fit under 650 MB with 56 open** (a straight line from A through B; the D-029 rule / the worst case): **≈ 89 / ≈ 70** at 600 px, against ≈ 70 / ≈ 52 at 800 px. B passes (≈ 583 MB, 23.5 s).
+- **Read the memory change with care.** The saving is real but smaller than the 44% of the image's decoded bytes: a 600 px grey crop decodes to 0.36 MB instead of 0.64 MB, so 0.28 MB of the 1.49 MB per entry could go, and 0.12–0.25 MB did. About 1.1 MB of each entry is something else (layout of the entry, its text, the pin and labels, the PDF objects, the allocator). A also moved 18 MB lower between the two sessions with the same code and the same PDF (80 pages, 10,529,733 and 10,529,799 B; the phone's other apps), so compare the *difference* B − A within a session, not a number across sessions.
+- **The baseline for later:** 56 open + 40 closed ≈ 583 MB and ≈ 23.5 s at 600 px (D-029 rule), 18 MB over A's 528 MB.
+
+**Not built, proposed: the headroom is under 150 closed entries (≈ 89 here), so the next step.** The crops are already greyscale with 16 levels (D-029), so "lower quality / greyscale" has little left to give: a 450 px crop (≈ 140 dpi at 80 mm) would save about 0.16 MB more an entry (≈ 12%) and start to blur fine plan lines. In the order I would do them:
+1. **A guard before generating** (small, honest): the project screen knows the counts, so it can estimate the peak (about 528 MB for 56 open with 3 photos each, +1.4 MB per closed entry; fit again when the numbers change) and, past the limit, say so and suggest the fraction selection (a project with a big closed section can leave `ZC` or other fractions out). It is a warning, not a block: the limit is a phone's, and the client's phone is newer.
+2. **Find the 1.1 MB per entry that is not the image** (a spike: Typst's memory for a page with an image and a few text blocks, with and without the pin and the labels). If most of it is Typst's layout, the entry's frame could be made lighter at no cost to the reader; this is the cheapest way to move the line.
+3. **Compile the closed section in chunks** (D-024's contingency): compile the open part and the closed section as separate documents, evicting between them, and join the PDFs; the page numbers, the cover's counts and the "n/N" footer need a second pass. It removes the straight line for good but costs a join step and the work to test it.
+I would do 1 now-ish, 2 only if a real project gets near the line, and 3 only if 2 finds nothing.
+
+**Code review of 7d (Open Code Review, one run per code commit: `ef97ed2`, `5f79f25`, `5f22ef6`, `9a62c49`, `1f84824`; 2026-12-23): 3 findings, all in the app commit `5f22ef6`, each checked against the code at `cdeaa24`. None is a defect: 2 rejected, 1 left on purpose, no code change. The three extra checks below confirmed.**
+- **Rejected (2):**
+  - `PlanScreen.svelte:222`, the fallback that answers "yes" when `reopenAsk` is null: it cannot reopen anything. `VisitGate` and `ReopenAsk` are mounted side by side, unconditionally, so without the question there is no gate either, and without the gate the reopening never runs. The same line in `ObservationListScreen.svelte:151` (not in the finding) holds for the same reason.
+  - `PlanScreen.svelte:459`, the `selectedAction === null` branch as dead code: it never shows, but it narrows the type for `reopenTapped(selectedAction)`. With the suggested change `svelte-check` fails (`null` is not assignable; tried in a scratch copy).
+- **Left on purpose (1):** `reopen.ts:26`, `reopenFlow` can return "cancelled" while the gate's dialog is still open. True, but both screens discard the value, and the reopening still runs only after the user confirms. The suggested comment ("`gate` must not resolve until `go` has been called or skipped") states a rule the real gate does not follow. A future caller that needs the outcome must change this first.
+- **The extra checks, confirmed:**
+  - A reopened observation (`resolved_at` NULL, `resolved_visit_id` kept) is open everywhere: every use of the two columns in the core, the report and the app was read again; open or closed always goes by `resolved_at`, and the kept visit only feeds the "Reaberta" texts.
+  - The dev seed command cannot reach release builds: it is compiled only with `debug_assertions` or the `dev-seed` feature, and CI's release builds have neither. The APK guard passed on this head (run 117). **The guard covers Android only:** the Windows installer has the same compile-time protection but no check of the finished file. That is older than 7d; listed in plan §4, Sprint 8.
+  - Closed crops are 600 px and open ones 800 px (`CLOSED_CROP_PX`, `CROP_PX`), checked on the images by a test.
+- **Tests run for the review:** core `visits` 14, report `closed` 13 (1 ignored), frontend 197, `pnpm check` 0 errors.
+
+**Pending.**
+- Windows: CI only, pending the preview. Client question 5 is open (the default stays).

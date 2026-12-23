@@ -44,8 +44,6 @@ pub enum CoreError {
     VisitOpen,
     #[error("the visit has observations or photos and cannot be discarded")]
     VisitInUse,
-    #[error("the observation was resolved in another visit; it can only be reopened in the visit that resolved it")]
-    ReopenOtherVisit,
 }
 
 impl CoreError {
@@ -72,7 +70,6 @@ impl CoreError {
             CoreError::NoOpenVisit => "no_open_visit",
             CoreError::VisitOpen => "visit_open",
             CoreError::VisitInUse => "visit_in_use",
-            CoreError::ReopenOtherVisit => "reopen_other_visit",
         }
     }
 }

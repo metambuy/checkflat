@@ -18,8 +18,13 @@ use crate::{ReportError, Result};
 
 /// Side of the crop window as a fraction of the plan's long side (~185 mm on an A1 sheet).
 pub const CROP_FRACTION: f64 = 0.20;
-/// Longest side of the crop image; prints at 80 mm (~250 dpi). Picks the 4096 level.
+/// Longest side of an open observation's crop image; prints at 80 mm (~250 dpi). Picks the 4096
+/// level.
 pub const CROP_PX: u32 = 800;
+/// Longest side of a closed observation's crop (D-033): the same window and level, resized smaller
+/// because the closed section grows for the project's whole life and the compile holds every crop.
+/// ≈ 190 dpi at the same 80 mm, 44% fewer pixels than [`CROP_PX`].
+pub const CLOSED_CROP_PX: u32 = 600;
 /// Grey levels of a crop (D-029): 16 = steps of 17, so black and white stay exact and a near-white
 /// anti-aliasing fringe becomes white. 256 would keep every level. The PDF stores 8 bits per sample
 /// whatever the PNG's bit depth (typst-pdf re-deflates the raw samples), so the saving comes from
@@ -58,13 +63,13 @@ pub fn pin_in_window(win: &Window, x_norm: f64, y_norm: f64) -> (f64, f64) {
     (clamp((x_norm - win.x) / win.w, 0.0, 1.0), clamp((y_norm - win.y) / win.h, 0.0, 1.0))
 }
 
-/// The level the crop is cut from: the smallest finished level whose crop side reaches
-/// [`CROP_PX`], else the top finished one (a pyramid interrupted by a kill still gives a crop).
-pub fn crop_level(manifest: &TileManifest) -> Option<&TileLevel> {
+/// The level the crop is cut from: the smallest finished level whose crop side reaches `px`
+/// ([`CROP_PX`] or [`CLOSED_CROP_PX`]), else the top finished one (a pyramid interrupted by a kill still gives a crop).
+pub fn crop_level(manifest: &TileManifest, px: u32) -> Option<&TileLevel> {
     manifest
         .levels
         .iter()
-        .find(|l| CROP_FRACTION * f64::from(l.size) >= f64::from(CROP_PX))
+        .find(|l| CROP_FRACTION * f64::from(l.size) >= f64::from(px))
         .or(manifest.levels.last())
 }
 
@@ -85,10 +90,10 @@ impl Snapshot {
     }
 }
 
-/// Crop of `win` from `level` (tiles under `tiles_dir/<size>/`): greyscale, resized to ≤
-/// [`CROP_PX`], quantised to [`CROP_GREY_LEVELS`]. Colour on the plan (trees, street fills) prints
+/// Crop of `win` from `level` (tiles under `tiles_dir/<size>/`): greyscale, resized to ≤ `px`
+/// ([`CROP_PX`] or [`CLOSED_CROP_PX`]), quantised to [`CROP_GREY_LEVELS`]. Colour on the plan (trees, street fills) prints
 /// as grey.
-pub fn crop(tiles_dir: &Path, level: &TileLevel, win: &Window) -> Result<Snapshot> {
+pub fn crop(tiles_dir: &Path, level: &TileLevel, win: &Window, px_max: u32) -> Result<Snapshot> {
     let px = |f: f64, size: u32| (f * f64::from(size)).round() as u32;
     let x0 = px(win.x, level.width).min(level.width.saturating_sub(1));
     let y0 = px(win.y, level.height).min(level.height.saturating_sub(1));
@@ -96,8 +101,8 @@ pub fn crop(tiles_dir: &Path, level: &TileLevel, win: &Window) -> Result<Snapsho
     let h = px(win.h, level.height).clamp(1, level.height - y0);
     // Grey before the resize: a third of the samples to filter.
     let mut luma = image::imageops::grayscale(&stitch(tiles_dir, level, x0, y0, w, h)?);
-    if w.max(h) > CROP_PX {
-        luma = image::imageops::resize(&luma, scaled(w, w.max(h)), scaled(h, w.max(h)), FilterType::Triangle);
+    if w.max(h) > px_max {
+        luma = image::imageops::resize(&luma, scaled(w, w.max(h), px_max), scaled(h, w.max(h), px_max), FilterType::Triangle);
     }
     for p in luma.pixels_mut() {
         p.0[0] = quantise(p.0[0], CROP_GREY_LEVELS);
@@ -113,8 +118,8 @@ fn quantise(v: u8, levels: u16) -> u8 {
     ((level * 255 + steps / 2) / steps) as u8
 }
 
-fn scaled(v: u32, long: u32) -> u32 {
-    ((u64::from(v) * u64::from(CROP_PX)) / u64::from(long)).max(1) as u32
+fn scaled(v: u32, long: u32, px_max: u32) -> u32 {
+    ((u64::from(v) * u64::from(px_max)) / u64::from(long)).max(1) as u32
 }
 
 /// The whole plan from its smallest level (1024 px long side).
@@ -260,9 +265,11 @@ mod tests {
     fn crop_level_prefers_4096_and_degrades_to_what_is_finished() {
         let level = |size: u32| TileLevel { size, width: size, height: size * 1684 / 2384, cols: size.div_ceil(512), rows: 1 };
         let m = |sizes: &[u32]| TileManifest { version: 1, tile: 512, width_pt: 2384.0, height_pt: 1684.0, levels: sizes.iter().map(|&s| level(s)).collect() };
-        assert_eq!(crop_level(&m(&[1024, 2048, 4096, 8192])).unwrap().size, 4096);
-        assert_eq!(crop_level(&m(&[1024, 2048])).unwrap().size, 2048);
-        assert_eq!(crop_level(&m(&[1024])).unwrap().size, 1024);
-        assert!(crop_level(&m(&[])).is_none());
+        for px in [CROP_PX, CLOSED_CROP_PX] {
+            assert_eq!(crop_level(&m(&[1024, 2048, 4096, 8192]), px).unwrap().size, 4096, "{px} px: a 2048 level gives a 410 px window");
+            assert_eq!(crop_level(&m(&[1024, 2048]), px).unwrap().size, 2048);
+            assert_eq!(crop_level(&m(&[1024]), px).unwrap().size, 1024);
+            assert!(crop_level(&m(&[]), px).is_none());
+        }
     }
 }

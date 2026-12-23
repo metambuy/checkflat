@@ -91,6 +91,10 @@ impl Visit {
 /// An observation. The displayed ref is computed from the project's template and never stored
 /// (`refs`). Photos are in [`Photo`]; the visit it was created in and the one that resolved it are
 /// `created_visit_id` / `resolved_visit_id` (D-032).
+///
+/// **Open or closed is `resolved_at` alone.** `resolved_visit_id` with no `resolved_at` is an
+/// observation that visit closed and a later visit reopened: it is open, and the visit is kept only
+/// to say where it had been closed (D-033).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
@@ -115,6 +119,9 @@ pub struct Observation {
     pub description: String,
     pub created_visit_id: Option<String>,
     pub resolved_visit_id: Option<String>,
+    /// Number and date (`yyyy-mm-dd`) of the visit `resolved_visit_id`, as the app names it.
+    pub resolved_visit_number: Option<i64>,
+    pub resolved_visit_date: Option<String>,
     pub resolved_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
