@@ -11,7 +11,22 @@ if [ "${1:-}" = "-s" ]; then ADB=(adb -s "$2"); shift 2; fi
 PKG=com.checkflat.app
 
 printf 'time\tuptime_s\tapp_MB\n'
+# The loop runs on the device and used to outlive this script (D-033: five leftover loops loaded the
+# phone). It now writes its own pid to a file and stops when that file is gone; leaving this script, by
+# any signal but KILL, removes the file and kills the pid. A loop whose cable was pulled ends within 30 min.
+FLAG=/data/local/tmp/checkflat-pss.$$
+cleanup() {
+  trap - EXIT INT TERM HUP
+  "${ADB[@]}" shell "p=\$(cat $FLAG 2>/dev/null); rm -f $FLAG; [ -n \"\$p\" ] && kill \$p 2>/dev/null; true" < /dev/null > /dev/null 2>&1
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM HUP
+
 # Android 10 prints "TOTAL <pss> …", newer versions "TOTAL PSS: <pss> …": the first number is the PSS.
-"${ADB[@]}" shell "while true; do p=\$(pidof $PKG); if [ -n \"\$p\" ]; then echo \"\$(date -u +%H:%M:%S) \$(cut -d' ' -f1 /proc/uptime) \$(dumpsys meminfo \$p | grep -m1 TOTAL)\"; else sleep 0.2; fi; done" |
-  tr -d '\r' |
-  awk '{ for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+$/) { printf "%s\t%s\t%.1f\n", $1, $2, $i / 1024; fflush(); break } }'
+# In the background with `wait`, so a signal is handled at once and not after the pipeline ends.
+{
+  "${ADB[@]}" shell "echo \$\$ > $FLAG; end=\$((\$(date +%s) + 1800)); while [ -f $FLAG ] && [ \$(date +%s) -lt \$end ]; do p=\$(pidof $PKG); if [ -n \"\$p\" ]; then echo \"\$(date -u +%H:%M:%S) \$(cut -d' ' -f1 /proc/uptime) \$(dumpsys meminfo \$p | grep -m1 TOTAL)\"; else sleep 0.2; fi; done" < /dev/null |
+    tr -d '\r' |
+    awk '{ for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+$/) { printf "%s\t%s\t%.1f\n", $1, $2, $i / 1024; fflush(); break } }'
+} &
+wait $!
