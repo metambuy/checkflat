@@ -285,3 +285,71 @@ fn a_failed_renumber_rolls_the_delete_back() {
     assert_eq!(o.iter().map(|x| ref_of(&conn, x)).collect::<Vec<_>>(), ["LAM-01", "LAM-02", "LAM-03"]);
     assert_eq!(checkflat_core::repo::photos::list_for_observation(&conn, &o[0].id).unwrap().len(), 1, "photo row and file kept");
 }
+
+// ---- Codes that observations carry but the fraction list lacks (an import): D-030 finding 4, D-031 finding 8 ----
+
+/// Observations `code`-01..n written past the app, with no fraction row, as an import could leave them.
+fn unlisted(conn: &Connection, pid: &str, plan: &Plan, code: &str, n: i64) -> Vec<String> {
+    (1..=n)
+        .map(|seq| {
+            let id = checkflat_core::ids::new_id();
+            common::insert_observation_in(conn, &id, pid, &plan.id, code, seq, None).unwrap();
+            id
+        })
+        .collect()
+}
+
+#[test]
+fn a_frozen_sequence_with_no_fraction_row_never_gives_a_deleted_number_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, one, _) = setup(dir.path(), Scope::Fraction);
+    let ids = unlisted(&conn, &pid, &one, "D", 3);
+    freeze(&conn, &pid, &["D"]);
+    assert!(fractions::find(&conn, &pid, "D").unwrap().is_none());
+
+    observations::delete_pin(&conn, dir.path(), &ids[2]).unwrap();
+    assert_eq!(fractions::find(&conn, &pid, "D").unwrap().unwrap().next_seq, 4, "the row now holds the counter");
+    assert_eq!(create(&conn, &one, "D").display_ref, "LAM-D-04");
+}
+
+#[test]
+fn a_frozen_sequence_whose_counter_is_behind_its_numbers_is_covered_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, one, _) = setup(dir.path(), Scope::Fraction);
+    fractions::add(&conn, &pid, "D").unwrap(); // listed, counter 1
+    let d = unlisted(&conn, &pid, &one, "D", 2);
+    let blank = unlisted(&conn, &pid, &one, "", 2); // project.next_seq is 1
+    freeze(&conn, &pid, &["D", ""]);
+    observations::delete_pin(&conn, dir.path(), &d[1]).unwrap();
+    observations::delete_pin(&conn, dir.path(), &blank[1]).unwrap();
+    assert_eq!(create(&conn, &one, "D").seq, 3);
+    assert_eq!(create(&conn, &one, "").seq, 3);
+}
+
+#[test]
+fn a_new_fraction_row_starts_after_the_numbers_its_code_already_has_and_keeps_their_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, one, _) = setup(dir.path(), Scope::Fraction);
+    unlisted(&conn, &pid, &one, "Ático", 3);
+    let f = fractions::add(&conn, &pid, "ático").unwrap();
+    assert_eq!((f.code.as_str(), f.next_seq), ("Ático", 4));
+    assert_eq!(fractions::add(&conn, &pid, "B").unwrap().next_seq, 1, "a code with no numbers starts at 1");
+    assert_eq!(fractions::known(&conn, &pid, "Z").unwrap(), None);
+}
+
+#[test]
+fn numbers_with_no_fraction_row_lock_the_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, pid, one, _) = setup(dir.path(), Scope::Fraction);
+    let change = |conn: &Connection| projects::update_ref_settings(conn, &pid, "LAM", TEMPLATE, Scope::Project);
+    assert!(!projects::get(&conn, &pid).unwrap().scope_locked);
+    let ids = unlisted(&conn, &pid, &one, "D", 1);
+    assert!(projects::get(&conn, &pid).unwrap().scope_locked);
+    assert!(matches!(change(&conn), Err(CoreError::ScopeLocked)));
+    // Deleted before any report: the project counts as having no numbers (D-031).
+    observations::delete_pin(&conn, dir.path(), &ids[0]).unwrap();
+    assert!(!projects::get(&conn, &pid).unwrap().scope_locked);
+    // A freeze alone locks: its numbers may be in a report.
+    freeze(&conn, &pid, &["D"]);
+    assert!(matches!(change(&conn), Err(CoreError::ScopeLocked)));
+}

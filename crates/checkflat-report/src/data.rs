@@ -67,8 +67,9 @@ impl ReportSource {
     }
 }
 
-/// The selection as the project's canonical codes: each `""` or one of the project's fractions
-/// (matched like everywhere, Unicode case-insensitively), no duplicates, in natural order. An empty
+/// The selection as the project's canonical codes: each `""` or a code the project knows (listed, or
+/// carried by its observations: the chips the card offers, [`fractions::known`]; matched like
+/// everywhere, Unicode case-insensitively), no duplicates, in natural order. An empty
 /// selection or an unknown code is refused: a report of nothing, or of a typo, is a mistake.
 fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> Result<Vec<String>> {
     if codes.is_empty() {
@@ -80,7 +81,7 @@ fn resolve_selection(conn: &Connection, project_id: &str, codes: &[String]) -> R
         let canonical = if code.is_empty() {
             code
         } else {
-            fractions::find(conn, project_id, &code)?.map(|f| f.code).ok_or_else(|| CoreError::Validation(format!("unknown fraction: {code}")))?
+            fractions::known(conn, project_id, &code)?.ok_or_else(|| CoreError::Validation(format!("unknown fraction: {code}")))?
         };
         if !out.contains(&canonical) {
             out.push(canonical);
