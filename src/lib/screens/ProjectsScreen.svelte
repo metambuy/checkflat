@@ -3,7 +3,8 @@
   import { api, asAppError, type AppError, type AppVersion, type ProjectSummary } from "../api";
   import { t } from "../i18n.svelte";
   import { go } from "../nav.svelte";
-  import { isDebug } from "../platform";
+  import { isAndroid, isDebug } from "../platform";
+  import ImportProjectDialog from "../archive/ImportProjectDialog.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
 
@@ -16,6 +17,10 @@
   let renamingId = $state<string | null>(null);
   let renameValue = $state("");
   let toDelete = $state<ProjectSummary | null>(null);
+  /** Projects are exported on the phone and imported on the computer (D-035). */
+  let canImport = $state(false);
+  let importing = $state(false);
+  onMount(() => void isAndroid().then((a) => (canImport = !a)));
 
   async function refresh() {
     try {
@@ -76,7 +81,10 @@
       </div>
     </form>
   {:else}
-    <button class="primary" onclick={() => (creating = true)}>{t("projects.new")}</button>
+    <div class="row">
+      <button class="primary" onclick={() => (creating = true)}>{t("projects.new")}</button>
+      {#if canImport}<button onclick={() => (importing = true)}>{t("archive.import")}</button>{/if}
+    </div>
   {/if}
 
   {#if loading}
@@ -108,6 +116,10 @@
         </li>
       {/each}
     </ul>
+  {/if}
+
+  {#if importing}
+    <ImportProjectDialog onimported={(id) => { importing = false; go({ name: "project", id }); }} onclose={() => (importing = false)} />
   {/if}
 
   <ConfirmDialog

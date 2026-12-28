@@ -200,6 +200,8 @@ export interface ReportInfo {
   visit: { id: string; number: number; date: string } | null;
   /** UTC, RFC 3339: when it was generated. */
   createdAt: string;
+  /** Made on another device and imported with the project (D-035): the PDF is there, so it can only be deleted here. */
+  pdfElsewhere?: boolean;
 }
 /** What `generate_report` did. The timings are shown only in spike builds. */
 export interface ReportResult {
@@ -257,6 +259,29 @@ export interface RunningReport {
   projectId: string;
   lang: "en" | "pt";
 }
+/** A finished export, in the share cache (gone after a day: `archive_gone`). */
+export interface Exported {
+  id: string;
+  /** The file's name. */
+  name: string;
+  bytes: number;
+  photos: number;
+  /** Photos whose file was missing or unreadable: not in the file. */
+  missingPhotos: number;
+}
+/** What a picked project file holds, checked whole (D-035). */
+export interface ArchivePreview {
+  token: string;
+  projectId: string;
+  name: string;
+  /** UTC, RFC 3339. */
+  exportedAt: string;
+  counts: { plans: number; visits: number; observations: number; photos: number };
+  missingPhotos: number;
+  /** The same project on this device; `newerHere`: changed here after the file's version. */
+  existing: { name: string; newerHere: boolean } | null;
+}
+export type ImportChoice = "new" | "replace" | "copy";
 /** The installed version: Android's versionName + versionCode (the CI run number); on desktop the package version and the CI run number when the build had one (D-029). */
 export interface AppVersion {
   version: string;
@@ -369,6 +394,16 @@ export const api = {
   shareReport: (projectId: string, reportId: string, title: string) => invoke<void>("share_report", { projectId, reportId, title }),
   /** Desktop: "Save a copy…" — a save dialog, then a copy of the report; the saved file's name, or null when cancelled (`save_failed`, `no_report`). */
   saveReportCopy: (projectId: string, reportId: string, title: string) => invoke<string | null>("save_report_copy", { projectId, reportId, title }),
+  /** Android: writes the project's file and fixes its numbers. `date`: the device's local day, for the name. */
+  exportProject: (projectId: string, date: string) => invoke<Exported>("export_project", { projectId, date }),
+  /** Android: the system's save dialog; false when cancelled (`save_failed`, `no_space`, `archive_gone`). */
+  saveExport: (projectId: string, exportId: string) => invoke<boolean>("save_export", { projectId, exportId }),
+  shareExport: (projectId: string, exportId: string, title: string) => invoke<void>("share_export", { projectId, exportId, title }),
+  /** Desktop: the file picker, then the whole file checked (`archive_*`); null when cancelled. */
+  pickProjectArchive: (title: string) => invoke<ArchivePreview | null>("pick_project_archive", { title }),
+  /** Desktop: `name` is the copy's; returns the project's id (`report_busy` for a replace during a report). */
+  importProject: (token: string, choice: ImportChoice, name: string | null) => invoke<string>("import_project", { token, choice, name }),
+  discardProjectArchive: (token: string) => invoke<void>("discard_project_archive", { token }),
   appVersion: () => invoke<AppVersion>("app_version"),
   /** Android: sends the app to the background as Home does (Back on the Projects screen during a report run, D-029). */
   appToBackground: () => invoke<void>("app_to_background"),
