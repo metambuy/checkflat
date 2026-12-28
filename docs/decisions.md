@@ -1444,4 +1444,6 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 - **The cost, accepted:** the app sometimes asks when the report would have fitted (with 56 open, from 88 closed entries). It never blocks.
 - **Limits of the rule:** on the 2026-12-18 runs there is almost no margin, and D-033's worst case (the largest renderer value of the run) is still up to about 28 MB above the estimate. When a crop or photo size changes, measure again and check this rule.
 
-**Pending.** Martín's touch check (the question, Cancelar, leaving a fraction out). Windows by hand (the preview).
+**P30 touch check (Martín, 2026-12-28, CI build 123): passed.** Martín's report: report generation worked correctly, the warning appeared and the reports were generated. Cancelar and leaving a fraction out were not named in it; both passed on the emulator (A2, A3).
+
+**Pending.** Windows by hand (the preview).
