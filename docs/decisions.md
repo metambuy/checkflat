@@ -1466,3 +1466,66 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 - **Seen, not decided:** the same accented letter can be stored in two ways in Unicode (`Á` as one character, or `A` plus a combining accent). The app does not normalize, so two fractions that look the same can exist if a code is pasted in the second form. Older than 8a.
 
 **Pending.** Windows by hand (the preview).
+
+## D-035: Sprint 8b: the project archive, from the phone to the laptop; v0.2.0 (2026-12-28)
+**Context.** The report should be made on the laptop from what was recorded on the phone (plan M10). Approved plan: `docs/sprint-8-plan.md`, Part 8b. Branch `sprint-8b`. **No database migration** (schema v4). One direction only: phone → laptop.
+
+**1. The file** (`checkflat-core/src/archive/format.rs`): a zip with `project.json` (the rows), `plans/<id>.pdf`, `photos/<id>.jpg` and, written last, `manifest.json` (format 1, schema 4, app version, date, counts, missing photos).
+- **Stored, never compressed.** PDFs and JPEGs hardly shrink, and refusing compressed entries rules out decompression bombs. `zip` ~7.2 with no features: 7.4 and later need a newer Rust than our 1.85.
+- **Rows are typed and refuse unknown fields;** a test compares them with the database's own column list, so a new column cannot be forgotten. `resolved_at` and `resolved_visit_id` travel as they are (D-033).
+- **Not in the file:** tiles, thumbnails, settings, report PDFs, file paths (rebuilt from the ids).
+- **Limits,** the same for export and import: file 2 GiB, 20,000 entries, JSON 64 MiB, plan 200 MiB, photo 10 MiB and 1600 px.
+
+**2. Export** (Android).
+- **It freezes every sequence that has numbers** (Martín, 2026-12-23), and the confirmation says so. The freeze is committed before the files are copied: a kill can leave numbers fixed, but never a file with loose ones. A project that cannot be exported (limits, a missing plan PDF) is refused before the freeze.
+- It is written in the share cache (`reports/<project>/<stamp>/<name> - <date>.zip`) through a part file; **Guardar** and **Partilhar** both use that copy, and it goes after 24 h (`archive_gone`). A missing or unreadable photo is counted and shown; it does not stop the export.
+- The FileProvider and its CI check are unchanged.
+
+**3. Import** (desktop).
+- The file is copied to `tmp/`, checked whole, then shown (name, date, counts). Not here: Importar, with the same ids. Already here: Substituir (asks again) or Criar cópia (new ids everywhere, made in the old ids' order so photos keep theirs).
+- **Order that survives a kill:** files placed → old rows saved in `projects/.trash/<id>-<stamp>/project.json` (7 days) → one transaction → files no longer used moved to the trash, report history written. Tested with a failure and a kill after each step.
+- **Substituir keeps the laptop's higher counter for every sequence frozen there,** so a number printed there is not given out again. Imported freezes count as the laptop's own; the only effect is a possible gap in numbers given out on the laptop. A counter that no freeze covers is not kept.
+- **"Newer on this computer"** means that the project's row, or an observation also in the file, changed here after the file's version. Work done here before the phone's last change is not detected; the normal question already says it is replaced.
+- **Refused while any report is being generated,** not only that project's (one run at a time anyway).
+- **Codes:** an invalid code refuses the archive; other spellings of a listed code are rewritten to it; two spellings with the same number refuse it. This closes both findings of the 8a review (D-034).
+- **Reports made on the phone** are listed as "PDF no outro dispositivo", with Eliminar only (`pdfElsewhere` in the metadata, version still 2).
+
+**4. Plans after an import.** The project screen on the computer prepares the plans without tiles, one after another, with progress; Gerar waits for it. Leaving pauses it. If a plan fails, the screen names it and Gerar becomes available.
+
+**Tests: Rust 267 (231 before 8b, 4 ignored), frontend 205 (201).** `pnpm check` and clippy `-D warnings` clean.
+- **Fixture** `crates/checkflat-core/tests/fixtures/android-0.2.0.zip` (55 KB): a made-up project (drawn plans and photos, no client data) exported by the 0.2.0 APK on the emulator. Every row and file is compared after an import and a report is made from it, also in the Windows job.
+- **Windows rules, tested in that job:** a data folder with accents and spaces and file paths over 260 characters; a plan and two photos held open during a Substituir (it succeeds, and the next start moves what could not be moved).
+- **Mutation checks:** core 26, of which 25 fail a test. The survivor is the JSON limit in `entry_limit`: `read_entry` applies the same limit again. Plan preparation: 4 of 4.
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-28).** B1 on a 0.1.0 build of this branch, B2 on that and, for the final fixture, 0.2.0; the rest on 0.2.0.
+
+| # | Check | Result |
+|---|---|---|
+| B1 | installed over the build that was there (2026-12-23), 10 projects | ✅ same row counts, numbers, states and number of files |
+| B2 | Exportar → Cancelar; Exportar; Guardar to Downloads; Guardar over a longer file; cancel the save dialog; Partilhar | ✅ Cancelar exports nothing; the saved file is identical (md5); the longer file (355 KB) is cut to the new 55 KB; cancelling says nothing; the share sheet gets the `.zip` as `application/zip` |
+| B3 | process killed with 4 of 27 MB written (150 observations, 450 photos) | ✅ `integrity_check` ok, numbers unchanged, only a `.part` in the cache, the next export works and removes it once it is a day old |
+| B3 | process killed behind the save dialog, then SAVE | ⚠️ **known limit:** Android creates an empty file, the app restarts on Projetos and never says "Guardado". The project is untouched, and an empty file is refused on import as damaged (tested) |
+| B4 | Loja exported with 01 and 02, 01 deleted, one added | ✅ 02 stays, the new one is 03 |
+| B5 | 12 MB free, 27 MB export | ✅ "Não há espaço livre suficiente neste dispositivo.", nothing left in the cache; works once there is space |
+| B6 | 360 CSS px, font scale 1.3, PT and EN | ✅ no horizontal overflow, buttons whole; display reset |
+
+- 27 MB with 450 photos took 1.3 s (debug build, emulator). The P30's time is still to be measured (plan: discuss above 5 s).
+
+**The desktop screens** were driven in a headless Chrome with a stubbed backend: import, both questions, a report in progress, copy, damaged file, cancelled picker, plans waiting and failing. It found that Escape did nothing in the import dialog; fixed. **Not tried:** the real desktop app with its file dialog, and preparing a real plan after an import.
+
+**Pending.**
+- **P30 (Martín, CI build):** export a real project, time and size; Guardar and Partilhar to Drive; delete after an export; two visits with an export after each.
+- **Desktop app on the Mac** with both P30 archives: import, plans, report, Substituir. The archives are client data: never committed, deleted afterwards.
+- **Windows (the preview).** Technical checklist: import dialog; preparing an A1 plan in WebView2; the report; Substituir with a PDF open; upgrade from the preview build.
+- **Tell the client** that exporting fixes the project's numbers (plan §0).
+- The v0.2 super review, before the merge (Martín starts it).
+
+**Checklist for the friend (PT, to be sent as plain text).**
+1. No telemóvel, abra o projeto, toque em Exportar e depois em Guardar.
+2. Passe o ficheiro para o computador (Drive ou cabo).
+3. No computador, abra o Checkflat, clique em Importar projeto e escolha o ficheiro.
+4. Confirme o nome e os números que aparecem e clique em Importar.
+5. Espere que as plantas fiquem prontas e gere o relatório.
+6. Escolha três observações e compare-as com o telemóvel: número, texto, fotografias e posição na planta.
+7. Depois de uma segunda visita, exporte outra vez e importe no computador com Substituir. Veja se as alterações da visita aparecem.
+8. Se algo falhar, envie a mensagem que apareceu.

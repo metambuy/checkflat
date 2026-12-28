@@ -213,7 +213,7 @@ jobs:
       - name: Core and report tests (storage, file locking, Typst, time zones)
         run: cargo test -p checkflat-core -p checkflat-report
 
-      # The run number is the build number on the About line ("Version 0.1.0 (build N)"), as the
+      # The run number is the build number on the About line ("Version 0.2.0 (build N)"), as the
       # versionCode is on Android (D-021, D-029).
       - name: Build NSIS installer
         run: pnpm tauri build --bundles nsis
