@@ -1413,11 +1413,29 @@ I would do 1 now-ish, 2 only if a real project gets near the line, and 3 only if
 
 Seen and left as it is: the other confirmations on the project and projects screens (delete a report, a plan, a project) have no Back handler either, so there Back leaves the screen, or on the projects list the app, without confirming anything. Nothing is deleted by it.
 
-**P30 measurement: prepared, not run (waits for Martín's go).**
+**P30 measurement: how it was prepared (run on 2026-12-28, results below).**
 - **Build:** `spikes/out/p30-8a/checkflat-devseed-122.apk` (gitignored), `dev-seed` with `VITE_SPIKES=1`, versionCode 122, CI key (certificate `2273d7f4…`). Built from `d9b0048`, the app code of the PR. **Different from the plan:** versionCode 122 instead of the installed one, because the phone was not attached. It is above every earlier CI build and not above the PR's own, so `adb install -r` works in both directions of the swap and no data is lost.
 - **Steps:** (1) read the installed versionCode (must be ≤ 122), install with `-r`; (2) open "Perf A1 4a" (rebuild it as in D-033 if it is gone), and with Dev → Seed add closed observations until `ZC` has 95; (3) each run from a force-stop, the A1 plan opened, zoomed and panned, then `spikes/report-peak.sh <serial> <label> <estimate>` and Gerar; (4) the PR's CI APK back with `-r`.
 - **Runs:** fraction A alone (about 19 open and 57 photos: ≈ 389 MB) and everything (56 open, 95 closed: ≈ 660 MB, with the question), twice each. The estimate is recomputed from the real counts. **Pass:** within ±30 MB. Outside it, refit before the merge.
 - `spikes/report-peak.sh` applies D-029's peak rule to the two samplers. Rehearsed on the emulator with a small report; the emulator's number says nothing about the P30.
 - **By touch (Martín):** the question, Cancelar, leaving a fraction out.
 
-**Pending.** The P30 measurement above; Windows by hand (the preview).
+**P30 result (2026-12-28, on Martín's go): outside the pass rule. The estimate is too high, never too low.**
+- The dev-seed build 122 went over the installed CI build 116 with `-r`. "Perf A1 4a" was still there; 55 closed observations were added (95 in `ZC`). They were closed in the open Visita 2, so they are also listed on the cover (text only; in D-033 the closed ones were not). Afterwards CI build 123 went back with `-r`.
+- The question appeared with 56, 168 and 95; Back closed it and no report was made.
+
+| Run | Content | Total time | App peak | Peak total (D-029 rule) | Estimate | Estimate − measured |
+|---|---|---|---|---|---|---|
+| A1, A2 | fraction A: 19 open, 57 photos | 9.4 s, 7.2 s | 274.1, 267.5 MB | **360.1, 352.5 MB** | 389.2 | +29, +37 |
+| O1, O2 | 56 open, 168 photos | 18.2 s, 18.0 s | 398.9, 386.4 MB | **484.3, 470.4 MB** | 529.8 | +45, +59 |
+| B1, B2, B3 | 56 open + 95 closed | 38.5 s, 35.0 s, 32.0 s | 487.4, 495.7, 491.8 MB | **572.5, 581.3, 577.7 MB** | 660.0 | +87, +79, +82 |
+| C1 | 95 closed | 14.6 s | 329.0 MB | **415.6 MB** | 447.2 | +32 |
+
+A and B were the planned runs. O, B3 and C were added to find out why B came out so low.
+- **The same report measures differently from one session to the next.** 56 open was 528 MB on 2026-12-18 and 470 to 484 MB today, for the same content. About 13 MB of that is the WebView; the cause of the rest is not known.
+- **B is not the sum of its parts.** While the closed crops are made (about 13 s) the app falls from about 230 to 160 MB, before the compile. With 40 closed, in D-033, it did not fall. The likely reason is that freed memory is returned to the system in that time; this was not proved. It is not swap: 0 MB swapped in O1 and B3, with about 3.5 GB available on the phone.
+- **Fits** (base, per open entry with 3 photos, per closed entry): today 303 / 3.03 / 1.12; both sessions 315 / 3.40 / 0.94; the formula in the code 317 / 3.8 / 1.37. With 56 open they ask from 159, 154 and 88 closed. Today's fit is 54 to 65 MB **below** the D-033 runs with 56 open, and the joint fit is 22 to 40 MB below them.
+- **Time:** the full report took 32 to 39 s, within the 60 s limit.
+- **The measurement script had a fault, fixed:** it read the fast sampler's file before the last block was written. The A1 to B2 figures were computed again from the complete files. The sampler now also records the app's swap and the phone's free memory.
+
+**Pending.** Martín's decision on the estimate: keep the formula as an upper bound, or refit it. Martín's touch check (the question, Cancelar, leaving a fraction out). Windows by hand (the preview).
