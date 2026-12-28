@@ -1,6 +1,7 @@
 //! Project archives (Sprint 8b, D-035): the round trip, the freeze, the import's choices, a failure or
 //! a kill after each step, and files made to do harm. The same report before and after is tested in
-//! the report crate (`tests/archive.rs`).
+//! the report crate (`tests/closed.rs`). `fixtures/android-0.2.0.zip` is a made-up project (drawn
+//! plans and photos, no client data) exported by the 0.2.0 APK on the emulator.
 mod common;
 
 use std::io::{Cursor, Read, Write};
@@ -118,6 +119,34 @@ struct Site {
     pid: String,
     plan: String,
     reopened: String,
+}
+
+const FROM_ANDROID: &[u8] = include_bytes!("fixtures/android-0.2.0.zip");
+
+/// A laptop whose data folder has accents and spaces, and is so deep that the photos' and plans'
+/// paths are over Windows' old limit of 260 characters (the database's is not: SQLite keeps to it).
+fn deep_laptop() -> (tempfile::TempDir, PathBuf, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = dir.path().to_path_buf();
+    while data.as_os_str().len() < 175 {
+        data.push("José Conceição (portátil)");
+    }
+    std::fs::create_dir_all(&data).unwrap();
+    let conn = db::open(&data.join("checkflat.db")).unwrap().conn;
+    (dir, data, conn)
+}
+
+/// Opened as a program that does not share the file does: on Windows nobody can then move, replace
+/// or delete it (std's own `open` shares everything). Elsewhere an open file blocks nothing.
+fn hold(p: &Path) -> std::fs::File {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(p).unwrap()
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(p).unwrap()
 }
 
 /// Three visits (the last open) with new, closed and reopened observations, a gap in a frozen
@@ -946,4 +975,67 @@ fn a_token_is_an_id() {
     let missing = ids::new_id();
     assert_eq!(preview(&d.conn, d.data(), &missing).unwrap_err().code(), "not_found");
     import::discard(d.data(), &missing).unwrap();
+}
+
+// ---- A real Android archive, and Windows' file rules (run by the `windows-latest` job) ----
+
+#[test]
+fn an_archive_from_the_android_app_is_imported_whole() {
+    let (_dir, data, conn) = deep_laptop();
+    let token = import::stage(&data, FROM_ANDROID).unwrap();
+    let p = preview(&conn, &data, &token).unwrap();
+    assert_eq!((p.name.as_str(), p.missing_photos, p.existing.is_none()), ("Edifício Exemplo", 0, true));
+    let pid = import(&conn, &data, &token, &Choice::New).unwrap();
+
+    // Every row, against the archive's own JSON.
+    let mut zip = ZipArchive::new(Cursor::new(FROM_ANDROID)).unwrap();
+    let sent: Rows = serde_json::from_reader(zip.by_name("project.json").unwrap()).unwrap();
+    let here = Rows::read(&conn, &pid, reports::list(&data, &pid).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&here).unwrap(), serde_json::to_value(&sent).unwrap());
+    // And against what was entered on the emulator, so an empty file cannot pass.
+    let found: Vec<_> = here.observations.iter().map(|o| (o.fraction.as_str(), o.seq, o.description.as_str(), o.resolved_at.is_some())).collect();
+    for o in [("Ático", 1, "Fissura no teto", false), ("Ático", 4, "Rodapé solto", false), ("R/C", 1, "Humidade na parede", true), ("", 1, "Porta da entrada sem batente", false)] {
+        assert!(found.contains(&o), "{o:?} in {found:?}");
+    }
+    assert_eq!((here.plans.len(), here.visits.len(), found.len(), here.photos.len(), here.reports.len()), (2, 3, 7, 8, 1));
+
+    // Every file, byte for byte.
+    let mut longest = 0;
+    for (sub, ids) in [("plans", here.plans.iter().map(|p| &p.id).collect::<Vec<_>>()), ("photos", here.photos.iter().map(|p| &p.id).collect())] {
+        for id in ids {
+            let name = format!("{sub}/{id}.{}", if sub == "plans" { "pdf" } else { "jpg" });
+            let mut bytes = Vec::new();
+            zip.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
+            let file = data.join("projects").join(&pid).join(&name);
+            longest = longest.max(file.as_os_str().len());
+            assert_eq!(std::fs::read(&file).unwrap(), bytes, "{name}");
+        }
+    }
+    assert!(longest > 260, "{longest}");
+}
+
+#[test]
+fn files_held_open_do_not_stop_a_replace() {
+    let s = site(Scope::Fraction);
+    let (_, first) = s.phone.export(&s.pid);
+    let laptop = Device::new();
+    laptop.import(&first, Choice::New).unwrap();
+    let here = laptop.create(&s.plan, "B", "feita aqui");
+    let only_here = photos::list_for_observation(&laptop.conn, &here.id).unwrap().remove(0).file_path.resolve(laptop.data());
+    let files = laptop.data().join("projects").join(&s.pid);
+    let shared = std::fs::read_dir(files.join("photos")).unwrap().flatten().map(|e| e.path()).find(|p| *p != only_here && p.extension().is_some_and(|x| x == "jpg")).unwrap();
+
+    // The plan and a photo that stay, and a photo that has to go.
+    let held = [hold(&files.join("plans").join(format!("{}.pdf", s.plan))), hold(&shared), hold(&only_here)];
+    s.phone.create(&s.plan, "C", "segunda visita");
+    let (_, second) = s.phone.export(&s.pid);
+    laptop.import(&second, Choice::Replace).unwrap();
+    assert!(laptop.rows(&s.pid).observations.iter().any(|o| o.description == "segunda visita"));
+    assert_eq!(only_here.exists(), cfg!(windows), "Windows keeps a held file where it is");
+    drop(held);
+
+    // What could not be moved goes with the next start's sweep.
+    let laptop = laptop.restart();
+    assert!(!only_here.exists() && shared.exists());
+    assert_eq!(laptop.rows(&s.pid).photos.len(), s.phone.rows(&s.pid).photos.len());
 }

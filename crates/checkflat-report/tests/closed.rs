@@ -604,3 +604,23 @@ fn the_report_is_the_same_after_an_export_and_an_import() {
     let b = [String::from("B")];
     assert_eq!(report(&w.conn, phone.path(), Some(&b)), report(&conn, laptop.path(), Some(&b)), "one fraction");
 }
+
+/// A made-up project exported by the 0.2.0 APK on the emulator (`checkflat-core/tests/archive.rs`),
+/// reported on this system: on the Windows job, an Android archive in a Windows report.
+#[test]
+fn an_archive_from_the_android_app_gives_a_report() {
+    use checkflat_core::archive::import;
+    let laptop = tempfile::tempdir().unwrap();
+    let conn = common::open(laptop.path());
+    let file: &[u8] = include_bytes!("../../checkflat-core/tests/fixtures/android-0.2.0.zip");
+    let token = import::stage(laptop.path(), file).unwrap();
+    let pid = import::import(&conn, laptop.path(), &token, &import::Choice::New).unwrap();
+    for plan in checkflat_core::repo::plans::list_for_project(&conn, &pid).unwrap() {
+        common::pyramid(&conn, laptop.path(), &plan, &[1024, 2048]);
+    }
+    let source = collect(&conn, laptop.path(), &pid, Lang::Pt, "Europe/Lisbon", 0, None).unwrap();
+    let all = text_of(&render(&prepare(laptop.path(), source).unwrap()).unwrap().pdf).join("\n");
+    for text in ["Edifício Exemplo", "EX-Ático-04", "Rodapé solto", "EX-Loja-02", "Observações fechadas", "EX-R/C-01", "Humidade na parede"] {
+        assert!(all.contains(text), "{text:?} in {all}");
+    }
+}
