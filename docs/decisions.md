@@ -1375,3 +1375,94 @@ I would do 1 now-ish, 2 only if a real project gets near the line, and 3 only if
 
 **Pending.**
 - Windows: CI only, pending the preview. Client question 5 is open (the default stays).
+
+## D-034: Sprint 8a: memory question before a report, codes with no fraction row, Windows release check (2026-12-23)
+**Context.** Report memory grows in a straight line with the project (D-033: 1.37 MB per closed entry on the P30, limit 650 MB). Two review findings had to be fixed before the archive of 8b (D-030 finding 4, D-031 finding 8). The Windows installer had no check for the dev seed command. Approved plan: `docs/sprint-8-plan.md`, Part 8a. Branch `sprint-8a`, PR #16. **No database migration** (schema v4).
+
+**Martín's decisions at approval (2026-12-23):** exporting freezes the project's numbers and the confirmation says so (8b); the confirmation of Substituir says that changes made on that computer are replaced (8b); the S2 summary table goes to the backlog as a client question.
+
+**1. The memory question.**
+- **Estimate** (`checkflat-report/src/estimate.rs`): `317 + 1.1 × open + 0.9 × photos + 1.37 × closed + 2.2 × (plans − 1)` MB, asked past **650**. It is within 1% of the three D-033 runs with 600 px closed crops (tested). With 56 open and 168 photos it asks from 88 closed entries. **Measured:** the base and the closed entry. **Inferred:** the split between an open entry and its photos, and the cost of a further plan. It follows D-029's peak rule; the worst case of D-033 is about 28 MB higher. So it is a warning, not a guarantee. Fit it again when a crop or photo size changes.
+- **It reads counts only** and shares the selection code with the report (`resolve_selection`, `in_selection`). It freezes nothing, so Cancelar leaves the numbers as they were.
+- **It warns and never blocks.** Android only: no limit is known for the computer. If the estimate fails, the report goes on without a question (the reason is logged in dev builds only).
+- The advice to leave fractions out shows only when more than one chosen fraction has something to print.
+- **Back closes the question** and stays on the project (`pushBackHandler`). Leaving the project while the estimate is read drops that Generate.
+
+**2. Codes that observations carry but the fraction list lacks** (only an import can make them; the app always adds the row).
+- `fractions::known` accepts such a code, so the chip the card already shows can be used in a report.
+- `fractions::ensure` keeps the spelling the observations have and starts the new row's counter after their highest number.
+- `delete_pin` in a frozen sequence first makes the counter cover the numbers the sequence has, adding the row if it is missing. **Wider than the plan:** it also corrects a row (or the project's own counter) that exists but is too low, because an import could bring that too and the effect is the same.
+- `scope_locked` is now also true when the project has an observation or a frozen sequence. The rule of D-031 stays: a project whose numbers were all deleted before any report can still change its scope.
+
+**3. The Windows installer check** (`scripts/check-windows-release.sh`, a step after the build). The installer is compressed, so the script unpacks it with 7-Zip and searches `checkflat.exe`. It fails closed: failed unpack, no `checkflat.exe` or more than one, or the control string `update_observation` not found. **Proved in both directions:** run 120, a throwaway branch built with `--features dev-seed`, failed at exactly this step ("dev_seed_observations found in checkflat.exe") and the branch was deleted; run 122 passed ("checkflat.exe (30540800 bytes) has update_observation and no dev_seed_observations").
+
+**4. `spikes/pss-app-fast.sh`** ends its loop on the device when it ends (a pid file and a trap; a loop whose cable was pulled stops within 30 minutes). Checked on the emulator: nothing left after SIGTERM.
+
+**Tests: Rust 231 (222 on `main`, 4 ignored), frontend 201 (197).** `pnpm check` and clippy `-D warnings` clean. **Mutation-checked**, each fails at least one test: selection by the list only; no counter cover on a frozen delete; cover for a missing row only; a new row starting at 1; the lock without observations; the lock without freezes; a higher limit; an estimate that ignores the selection; a question on the computer; no question at all. The Back handler has no unit test (emulator only).
+
+**Emulator check (Android 15 `Phone_API35`, debug build, 2026-12-23).** Data backed up first, outside the repository. Installed over the 7d build: `user_version` 4, `integrity_check` ok, 79 observations. New project "Sprint 8a A": 56 open with 168 photos (A, B, PC) and 95 closed (`ZC`).
+
+| # | Check | Result |
+|---|---|---|
+| A1 | "Sprint 7d E2" (3 open, 1 closed): Gerar | ✅ no question, report made |
+| A2 | "Sprint 8a A", all fractions (estimate 660 MB): Gerar | ✅ the question in PT and EN with 56, 168 and 95. Cancelar and Escape: no run, no report, no frozen sequence. Gerar mesmo assim: report made (84 pages), `ZC` frozen with the rest |
+| A3 | the same with `ZC` left out (estimate 530 MB) | ✅ no question; 57 pages; only A, B and PC frozen |
+| A4 | 360 CSS px, font scale 1.5 | ✅ no horizontal overflow, both buttons inside the card; display reset |
+| A5 | the `ZC` row deleted from the database, app restarted | ✅ the chip is there and its report is made (28 pages); after deleting `LAM-ZC-95` the row is back with its counter at 96 and the next number is `LAM-ZC-96`; the scope is locked |
+| A6 | Android Back on the question | ❌ then ✅: Back also left the project; fixed (above) and checked again: the first Back closes the question, the second leaves the project |
+
+Seen and left as it is: the other confirmations on the project and projects screens (delete a report, a plan, a project) have no Back handler either, so there Back leaves the screen, or on the projects list the app, without confirming anything. Nothing is deleted by it.
+
+**P30 measurement: how it was prepared (run on 2026-12-28, results below).**
+- **Build:** `spikes/out/p30-8a/checkflat-devseed-122.apk` (gitignored), `dev-seed` with `VITE_SPIKES=1`, versionCode 122, CI key (certificate `2273d7f4…`). Built from `d9b0048`, the app code of the PR. **Different from the plan:** versionCode 122 instead of the installed one, because the phone was not attached. It is above every earlier CI build and not above the PR's own, so `adb install -r` works in both directions of the swap and no data is lost.
+- **Steps:** (1) read the installed versionCode (must be ≤ 122), install with `-r`; (2) open "Perf A1 4a" (rebuild it as in D-033 if it is gone), and with Dev → Seed add closed observations until `ZC` has 95; (3) each run from a force-stop, the A1 plan opened, zoomed and panned, then `spikes/report-peak.sh <serial> <label> <estimate>` and Gerar; (4) the PR's CI APK back with `-r`.
+- **Runs:** fraction A alone (about 19 open and 57 photos: ≈ 389 MB) and everything (56 open, 95 closed: ≈ 660 MB, with the question), twice each. The estimate is recomputed from the real counts. **Pass (as planned):** within ±30 MB. Outside it, refit before the merge. *(Replaced on 2026-12-28, see Martín's decision below.)*
+- `spikes/report-peak.sh` applies D-029's peak rule to the two samplers. Rehearsed on the emulator with a small report; the emulator's number says nothing about the P30.
+- **By touch (Martín):** the question, Cancelar, leaving a fraction out.
+
+**P30 result (2026-12-28, on Martín's go): outside the planned ±30 MB. The estimate is too high, never too low.**
+- The dev-seed build 122 went over the installed CI build 116 with `-r`. "Perf A1 4a" was still there; 55 closed observations were added (95 in `ZC`). They were closed in the open Visita 2, so they are also listed on the cover (text only; in D-033 the closed ones were not). Afterwards CI build 123 went back with `-r`.
+- The question appeared with 56, 168 and 95; Back closed it and no report was made.
+
+| Run | Content | Total time | App peak | Peak total (D-029 rule) | Estimate | Estimate − measured |
+|---|---|---|---|---|---|---|
+| A1, A2 | fraction A: 19 open, 57 photos | 9.4 s, 7.2 s | 274.1, 267.5 MB | **360.1, 352.5 MB** | 389.2 | +29, +37 |
+| O1, O2 | 56 open, 168 photos | 18.2 s, 18.0 s | 398.9, 386.4 MB | **484.3, 470.4 MB** | 529.8 | +45, +59 |
+| B1, B2, B3 | 56 open + 95 closed | 38.5 s, 35.0 s, 32.0 s | 487.4, 495.7, 491.8 MB | **572.5, 581.3, 577.7 MB** | 660.0 | +87, +79, +82 |
+| C1 | 95 closed | 14.6 s | 329.0 MB | **415.6 MB** | 447.2 | +32 |
+
+A and B were the planned runs. O, B3 and C were added to find out why B came out so low.
+- **The same report measures differently from one session to the next.** 56 open was 528 MB on 2026-12-18 and 470 to 484 MB today, for the same content. About 13 MB of that is the WebView; the cause of the rest is not known.
+- **B is not the sum of its parts.** While the closed crops are made (about 13 s) the app falls from about 230 to 160 MB, before the compile. With 40 closed, in D-033, it did not fall. The likely reason is that freed memory is returned to the system in that time; this was not proved. It is not swap: 0 MB swapped in O1 and B3, with about 3.5 GB available on the phone.
+- **Fits** (base, per open entry with 3 photos, per closed entry): today 303 / 3.03 / 1.12; both sessions 315 / 3.40 / 0.94; the formula in the code 317 / 3.8 / 1.37. With 56 open they ask from 159, 154 and 88 closed. Today's fit is 54 to 65 MB **below** the D-033 runs with 56 open, and the joint fit is 22 to 40 MB below them.
+- **Time:** the full report took 32 to 39 s, within the 60 s limit.
+- **The measurement script had a fault, fixed:** it read the fast sampler's file before the last block was written. The A1 to B2 figures were computed again from the complete files. The sampler now also records the app's swap and the phone's free memory.
+
+**Martín's decision (2026-12-28): the current estimate stays, as a deliberate upper bound.**
+- **The pass rule is now "never below measured"**, in place of ±30 MB. The formula meets it: 29 to 87 MB above the runs of 2026-12-28, and 0 to 2 MB above those of 2026-12-18 (D-033, 600 px closed crops), all by D-029's peak rule.
+- **Why not refit:** the joint fit would be 22 to 40 MB too low for the 2026-12-18 runs with 56 open, so the question could stay away when memory is short.
+- **The cost, accepted:** the app sometimes asks when the report would have fitted (with 56 open, from 88 closed entries). It never blocks.
+- **Limits of the rule:** on the 2026-12-18 runs there is almost no margin, and D-033's worst case (the largest renderer value of the run) is still up to about 28 MB above the estimate. When a crop or photo size changes, measure again and check this rule.
+
+**P30 touch check (Martín, 2026-12-28, CI build 123): passed.** Martín's report: report generation worked correctly, the warning appeared and the reports were generated. Cancelar and leaving a fraction out were not named in it; both passed on the emulator (A2, A3).
+
+**Code review of 8a (Open Code Review, one run per code commit, four runs; 2026-12-28): 7 findings, each checked against the code at `9dcdc15`. 1 real defect (low, only an import can reach it), 6 not defects. The check found one more defect of the same kind. No code change in 8a (Martín, 2026-12-28): both are closed in the 8b importer** (`docs/sprint-8-plan.md`, §3 "Codes on import").
+- **Real defects (2), both low:**
+  - `observations.rs:330`: in a frozen sequence whose code breaks the app's rules (`A B`, `A{`, 17 characters) and has no fraction row, deleting an observation fails with `InvalidCode` and nothing changes. `cover_numbers` calls `fractions::ensure`, which validates the code. New in this PR; not frozen, the delete works.
+  - Not in the review: when observations carry another spelling than the listed code, and SQLite's `NOCASE` does not see them as equal (it folds ASCII only), the counter is not covered. Listed `Ático`, observations `ático`: after deleting the last number the next observation is `Ático-01`, beside the existing `ático-01`. A code with a space at an end (`" A"`) likewise gets a row `A` that does not cover its numbers.
+  - **Why the app cannot reach them:** every code it stores goes through `refs::validate_code` (trims, then refuses inner whitespace, braces, control characters and more than 16 characters) and `fractions::ensure`, which returns the listed spelling when `fractions::find` matches it with Rust's Unicode `to_lowercase`. Tried from the settings and from the observation sheet: `ático`, `ÁTICO` and `Ático` with spaces around it all give the one fraction `Ático`.
+- **Not defects (6):**
+  - `fractions::known`, drop `ORDER BY` and filter with `NOCASE`: the order makes the choice between two spellings predictable, and the suggested filter misses `Ático`/`ático` (tried: an existing test fails).
+  - `fractions::ensure` looks the code up twice: true and harmless on a short list. The suggested patch drops the early return, so an existing fraction is inserted again (tried: `UNIQUE` errors in many tests).
+  - `estimate.rs:76`, one photo query per open observation: 34 ms for 1,001 observations with 3,001 photos (debug build, Mac). `collect` reads the photos the same way.
+  - `tests/estimate.rs`, the constants written out: after a refit the test should fail and be updated.
+  - `ci.yml`, no `nullglob`: with no installer the step still fails ("installer not found or empty").
+  - `models.rs`, a long comment line: the text is correct.
+- **The extra checks, confirmed:**
+  - The estimate never calls `collect` and freezes nothing: it ran on a connection set to `query_only` with no row changed, where `collect` fails.
+  - A failed estimate never blocks Generate: the error is caught and the report goes on (unit test; no failure was forced on a device).
+  - Codes with no fraction row, for valid codes: with 2 of 5 deleted the others stay 1, 3, 4, 5; with all deleted the scope is still locked and the next number is 6.
+  - The Windows guard fails on a dev-seed build: run 120 failed at that step and uploaded nothing; run 126, on `9dcdc15`, passed.
+- **Seen, not decided:** the same accented letter can be stored in two ways in Unicode (`Á` as one character, or `A` plus a combining accent). The app does not normalize, so two fractions that look the same can exist if a code is pasted in the second form. Older than 8a.
+
+**Pending.** Windows by hand (the preview).

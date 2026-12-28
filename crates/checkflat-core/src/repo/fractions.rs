@@ -81,8 +81,24 @@ pub fn find(conn: &Connection, project_id: &str, code: &str) -> Result<Option<Fr
     Ok(list(conn, project_id)?.into_iter().find(|f| f.code.to_lowercase() == wanted))
 }
 
+/// The canonical spelling of a code the project knows: a listed fraction, or a code its observations
+/// carry although the list lacks it (an imported row, D-030 finding 4, D-034). `None` for any other
+/// code. Compared as in [`find`].
+pub fn known(conn: &Connection, project_id: &str, code: &str) -> Result<Option<String>> {
+    if let Some(f) = find(conn, project_id, code)? {
+        return Ok(Some(f.code));
+    }
+    let wanted = code.to_lowercase();
+    let mut stmt = conn.prepare("SELECT DISTINCT fraction FROM observation WHERE project_id = ?1 AND fraction <> '' ORDER BY fraction")?;
+    let carried: Vec<String> = stmt.query_map([project_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(carried.into_iter().find(|c| c.to_lowercase() == wanted))
+}
+
 /// Insert-or-get: typing a new fraction adds it. Returns the stored row, so callers use its
 /// canonical `code`. Runs inside the caller's transaction when part of an observation save.
+///
+/// A code that observations already carry (an import) keeps their spelling, and its counter starts
+/// after their highest number, so a number deleted later is not given out again (D-031 finding 8).
 pub fn ensure(conn: &Connection, project_id: &str, code: &str) -> Result<Fraction> {
     let code = refs::validate_code(code)?;
     if code.is_empty() {
@@ -91,9 +107,12 @@ pub fn ensure(conn: &Connection, project_id: &str, code: &str) -> Result<Fractio
     if let Some(f) = find(conn, project_id, &code)? {
         return Ok(f);
     }
+    let code = known(conn, project_id, &code)?.unwrap_or(code);
     let id = ids::new_id();
+    // Under per-project numbering no `seq_key` is a fraction code, so the counter starts at 1.
     conn.execute(
-        "INSERT INTO fraction(id, project_id, code, created_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO fraction(id, project_id, code, next_seq, created_at)
+         VALUES (?1, ?2, ?3, (SELECT COALESCE(max(seq) + 1, 1) FROM observation WHERE project_id = ?2 AND seq_key = ?3), ?4)",
         params![id, project_id, code, clock::now_iso()],
     )?;
     get(conn, &id)

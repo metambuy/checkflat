@@ -128,3 +128,19 @@ fn the_report_crate_has_no_freeze_sql_of_its_own() {
         }
     }
 }
+
+/// D-030 finding 4: the card offers a chip for a code that observations carry but the fraction list
+/// lacks (an import), so the report must accept it.
+#[test]
+fn a_code_missing_from_the_fraction_list_can_be_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (conn, pid, _) = fixture(data, Scope::Fraction);
+    conn.execute("DELETE FROM fraction WHERE project_id = ?1 AND code = 'B'", [&pid]).unwrap();
+    assert!(fractions::summary(&conn, &pid).unwrap().iter().any(|f| f.code == "B"), "the chip is there");
+    let src = run(&conn, data, &pid, Some(&["b"])).unwrap();
+    assert_eq!(src.fractions.as_deref(), Some(&["B".to_string()][..]));
+    assert_eq!(src.observations.len(), 1);
+    assert_eq!(frozen(&conn, &pid), ["B"]);
+    assert!(run(&conn, data, &pid, Some(&["Z"])).is_err(), "a code nobody uses is still refused");
+}

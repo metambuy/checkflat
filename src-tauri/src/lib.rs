@@ -118,6 +118,7 @@ macro_rules! handler {
             commands::report::share_report,
             commands::report::save_report_copy,
             commands::report::report_running,
+            commands::report::report_estimate,
             $($extra),*
         ]
     };

@@ -301,18 +301,38 @@ pub fn move_pin(conn: &Connection, id: &str, x: f64, y: f64) -> Result<Observati
 /// Deletes a confirmed pin: in one transaction the row (its photo rows cascade) and, while its
 /// sequence is not frozen, the renumbering of the rest of the sequence ([`renumber`]); then, after
 /// the commit, the photo files (row first, D-010). In a frozen sequence the number is not reused
-/// and nothing else changes (D-017).
+/// and nothing else changes (D-017); its counter is first made to cover the numbers it has
+/// ([`cover_numbers`]).
 pub fn delete_pin(conn: &Connection, data_dir: &Path, id: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     let obs = get(&tx, id)?;
     let files: Vec<RelPath> = photos::list_for_observation(&tx, id)?.into_iter().map(|p| p.file_path).collect();
+    let project = projects::get(&tx, &obs.project_id)?;
+    let frozen = sequences::is_frozen(&tx, &obs.project_id, &obs.seq_key)?;
+    if frozen {
+        cover_numbers(&tx, &project, &obs.seq_key)?; // while the row still counts
+    }
     tx.execute("DELETE FROM observation WHERE id = ?1", [id])?;
-    if !sequences::is_frozen(&tx, &obs.project_id, &obs.seq_key)? {
-        let project = projects::get(&tx, &obs.project_id)?;
+    if !frozen {
         renumber(&tx, &project, &obs.seq_key, &clock::now_iso())?;
     }
     tx.commit()?;
     photos::remove_files(data_dir, &files);
+    Ok(())
+}
+
+/// Makes a frozen sequence's counter at least its highest number + 1, adding the fraction row when
+/// the list lacks the code. The app keeps both true on its own; an imported row may not (D-031
+/// finding 8), and then deleting the highest number would give it out again.
+fn cover_numbers(tx: &Connection, project: &Project, seq_key: &str) -> Result<()> {
+    let counter = Counter::of(project.seq_scope, seq_key);
+    if let Counter::Fraction(code) = &counter {
+        fractions::ensure(tx, &project.id, code)?;
+    }
+    let next = peek_seq(tx, project, project.seq_scope, seq_key)?;
+    if counter.read(tx, project)? < next {
+        counter.write(tx, &project.id, next, &clock::now_iso())?;
+    }
     Ok(())
 }
 

@@ -18,8 +18,9 @@ pub struct Project {
     /// Next sequence number when `seq_scope` is `project`.
     pub next_seq: i64,
     /// `seq_scope` can no longer change: a number is issued (`next_seq > 1` here or on any
-    /// fraction). A frozen sequence's counter never goes back, so after the first report the lock
-    /// is permanent; before it, deleting every observation returns the counters to 1 and the
+    /// fraction, an observation exists, or a sequence is frozen; the last two also hold for an
+    /// imported code with no fraction row, D-034). A frozen sequence's counter never goes back, so
+    /// after the first report the lock is permanent; before it, deleting every observation returns the counters to 1 and the
     /// scope can change again (D-031).
     pub scope_locked: bool,
     /// Some sequence of the project is frozen (a report included it, or migration 3 froze numbers
