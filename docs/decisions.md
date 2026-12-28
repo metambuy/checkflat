@@ -1511,6 +1511,8 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 
 - 27 MB with 450 photos took 1.3 s (debug build, emulator). The P30's time is still to be measured (plan: discuss above 5 s).
 
+**CI (run 129, 2026-12-28): the three jobs passed.** APK 39,198,794 bytes (`main` before 8b: 38,828,782; +361 KB). In the Windows job the fixture import, its report and the held-files test passed, and the installer check found no dev-seed code (`checkflat.exe` 30,819,328 bytes).
+
 **The desktop screens** were driven in a headless Chrome with a stubbed backend: import, both questions, a report in progress, copy, damaged file, cancelled picker, plans waiting and failing. It found that Escape did nothing in the import dialog; fixed. **Not tried:** the real desktop app with its file dialog, and preparing a real plan after an import.
 
 **Pending.**
