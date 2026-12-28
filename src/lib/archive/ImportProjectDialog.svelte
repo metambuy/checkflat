@@ -46,17 +46,24 @@
     onclose();
   }
 
+  /** Back and Escape: one step back, and nothing while it imports. */
+  function stepBack() {
+    if (replacing && !importing) replacing = false;
+    else cancel();
+  }
+
   onMount(() => {
-    box?.focus();
     void pick();
-    // Back and Escape: one step back, and nothing while it imports.
-    return pushBackHandler(() => {
-      if (replacing && !importing) replacing = false;
-      else cancel();
-      return true;
-    });
+    return pushBackHandler(() => (stepBack(), true));
+  });
+  // The pressed button goes away with each step: the focus stays in the dialog.
+  $effect(() => {
+    void [preview, replacing, importing];
+    box?.focus();
   });
 </script>
+
+<svelte:window onkeydown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); stepBack(); } }} />
 
 <div class="backdrop" role="presentation">
   <div bind:this={box} class="dialog" role="dialog" aria-modal="true" aria-labelledby="import-heading" tabindex="-1">
