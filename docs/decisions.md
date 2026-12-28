@@ -1446,4 +1446,23 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 
 **P30 touch check (Martín, 2026-12-28, CI build 123): passed.** Martín's report: report generation worked correctly, the warning appeared and the reports were generated. Cancelar and leaving a fraction out were not named in it; both passed on the emulator (A2, A3).
 
+**Code review of 8a (Open Code Review, one run per code commit, four runs; 2026-12-28): 7 findings, each checked against the code at `9dcdc15`. 1 real defect (low, only an import can reach it), 6 not defects. The check found one more defect of the same kind. No code change in 8a (Martín, 2026-12-28): both are closed in the 8b importer** (`docs/sprint-8-plan.md`, §3 "Codes on import").
+- **Real defects (2), both low:**
+  - `observations.rs:330`: in a frozen sequence whose code breaks the app's rules (`A B`, `A{`, 17 characters) and has no fraction row, deleting an observation fails with `InvalidCode` and nothing changes. `cover_numbers` calls `fractions::ensure`, which validates the code. New in this PR; not frozen, the delete works.
+  - Not in the review: when observations carry another spelling than the listed code, and SQLite's `NOCASE` does not see them as equal (it folds ASCII only), the counter is not covered. Listed `Ático`, observations `ático`: after deleting the last number the next observation is `Ático-01`, beside the existing `ático-01`. A code with a space at an end (`" A"`) likewise gets a row `A` that does not cover its numbers.
+  - **Why the app cannot reach them:** every code it stores goes through `refs::validate_code` (trims, then refuses inner whitespace, braces, control characters and more than 16 characters) and `fractions::ensure`, which returns the listed spelling when `fractions::find` matches it with Rust's Unicode `to_lowercase`. Tried from the settings and from the observation sheet: `ático`, `ÁTICO` and `Ático` with spaces around it all give the one fraction `Ático`.
+- **Not defects (6):**
+  - `fractions::known`, drop `ORDER BY` and filter with `NOCASE`: the order makes the choice between two spellings predictable, and the suggested filter misses `Ático`/`ático` (tried: an existing test fails).
+  - `fractions::ensure` looks the code up twice: true and harmless on a short list. The suggested patch drops the early return, so an existing fraction is inserted again (tried: `UNIQUE` errors in many tests).
+  - `estimate.rs:76`, one photo query per open observation: 34 ms for 1,001 observations with 3,001 photos (debug build, Mac). `collect` reads the photos the same way.
+  - `tests/estimate.rs`, the constants written out: after a refit the test should fail and be updated.
+  - `ci.yml`, no `nullglob`: with no installer the step still fails ("installer not found or empty").
+  - `models.rs`, a long comment line: the text is correct.
+- **The extra checks, confirmed:**
+  - The estimate never calls `collect` and freezes nothing: it ran on a connection set to `query_only` with no row changed, where `collect` fails.
+  - A failed estimate never blocks Generate: the error is caught and the report goes on (unit test; no failure was forced on a device).
+  - Codes with no fraction row, for valid codes: with 2 of 5 deleted the others stay 1, 3, 4, 5; with all deleted the scope is still locked and the next number is 6.
+  - The Windows guard fails on a dev-seed build: run 120 failed at that step and uploaded nothing; run 126, on `9dcdc15`, passed.
+- **Seen, not decided:** the same accented letter can be stored in two ways in Unicode (`Á` as one character, or `A` plus a combining accent). The app does not normalize, so two fractions that look the same can exist if a code is pasted in the second form. Older than 8a.
+
 **Pending.** Windows by hand (the preview).

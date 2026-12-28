@@ -125,6 +125,11 @@ A kill before the commit leaves the old project whole, and the startup sweep col
 - Every code used by an observation or a freeze gets a fraction row in its canonical spelling, with its counter at least max(seq) + 1. The project counter follows the same rule.
 - Substituir also keeps the laptop's own freezes and higher counters when the scope is the same, so a number printed there is not reused.
 
+**Codes on import** (review of 8a, D-034; the core relies on both rules):
+- **Refuse** the archive when any fraction code (in a fraction row, an observation's `fraction` or `seq_key`, or a freeze) differs from its validated form: `refs::validate_code(code)` fails or returns another text. This covers a space at either end; it is not trimmed silently.
+- **Rewrite** observations (`fraction` and `seq_key`) and freezes to the canonical spelling: the listed code's, compared as `fractions::find` does (Unicode case, not SQLite's `NOCASE`). With no listed code, one spelling is chosen for all.
+- If two spellings hold the same number, the rewrite would break the unique numbers: the archive is refused, never renumbered.
+
 **Report history:** entries arrive without a PDF. `ReportMeta` gains an optional `pdfElsewhere` (`#[serde(default)]`, version stays 2); `list` and the sweep accept such an entry without its file, and the row says "PDF no outro dispositivo" with Delete only. Reports made on the laptop stay, with their PDFs.
 
 **Plans after import:** without tiles the report prints "plan not prepared". The project screen therefore runs `ensureTiles` (`viewer/tiles.ts`) for each incomplete plan, with progress. Generate waits for it; leaving pauses it, and it resumes later.
@@ -148,6 +153,7 @@ A kill before the commit leaves the old project whole, and the startup sweep col
 - **Round trip**, every column equal: three visits (one open), closed, **reopened in a later visit** (`resolved_at` NULL, visit kept: still open, still "Reaberta · fechada na Visita N"), both scopes, gaps, freezes, annotations, a 3a observation with no photo. Same report text before and after.
 - Rows still in the WAL are exported; the export freezes; the next delete leaves a gap.
 - Must-fixes through the importer: a code with no fraction row → report, no reuse, lock.
+- Codes on import, one test each: an invalid code (`A B`, `A{`, 17 characters) is refused; accented case variants (listed `Ático`, observations and freeze `ático`) become one sequence, and after deleting its last number the next one is not reused; the same variants with the same number are refused; a leading or trailing space (`" A"`, `"A "`) is refused.
 - Substituir, Criar cópia, twice in a row; a failure injected after each step leaves the old project whole.
 - Hostile archives: one test per row of section 4, plus truncated and bit-flipped files.
 - Mutation checks: closed inferred from `resolved_visit_id`; no freeze on export; no counter fix; each limit; files removed before the commit.
