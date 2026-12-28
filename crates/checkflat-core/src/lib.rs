@@ -2,6 +2,7 @@
 //! relative-path policy, PDF metadata. The Tauri layer in `src-tauri` is a thin shell over this.
 
 pub mod annotation;
+pub mod archive;
 pub mod clock;
 pub mod db;
 pub mod error;
