@@ -85,6 +85,15 @@ pub(crate) fn refuse_while_generating(project_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// `report_busy` while any report is being generated (for an import that replaces a project, whose id
+/// is only known once the file is read).
+pub(crate) fn refuse_while_any_generating() -> AppResult<()> {
+    if generating_slot().is_some() {
+        return Err(busy());
+    }
+    Ok(())
+}
+
 /// The run in progress, if any (D-029): a card mounted after its page was reloaded shows it and
 /// waits for it, instead of offering a Generate that would answer `report_busy`.
 #[tauri::command]
@@ -184,7 +193,7 @@ async fn copy_for_sharing(app: &AppHandle, project_id: String, report_id: String
 }
 
 /// A plugin error as the UI's code: a rejection `no_app` becomes `no_app_code`, the rest internal.
-fn plugin_error(e: tauri_plugin_camera_capture::Error, no_app_code: &str) -> AppError {
+pub(crate) fn plugin_error(e: tauri_plugin_camera_capture::Error, no_app_code: &str) -> AppError {
     match e.rejected_code() {
         Some("no_app") => AppError::new(no_app_code, e.to_string()),
         _ => AppError::internal(e),
@@ -273,9 +282,10 @@ mod tests {
         assert_eq!(report_running().unwrap().project_id, "p1", "a refused start leaves the run as it was");
         assert_eq!(refuse_while_generating("p1").unwrap_err().code, "report_busy");
         assert!(refuse_while_generating("p2").is_ok());
+        assert_eq!(refuse_while_any_generating().unwrap_err().code, "report_busy");
         drop(first);
         assert_eq!(report_running(), None);
-        assert!(refuse_while_generating("p1").is_ok());
+        assert!(refuse_while_generating("p1").is_ok() && refuse_while_any_generating().is_ok());
         let again = Generating::start("p2", "en").unwrap();
         assert_eq!(report_running().unwrap().lang, "en");
         drop(again);

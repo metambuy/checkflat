@@ -18,6 +18,7 @@ use crate::error::ArchiveProblem;
 use crate::paths::{photo_file, plan_file};
 use crate::repo::projects;
 use crate::repo::sequences::{self, FreezeSource};
+use crate::repo::visits::check_date;
 use crate::{clock, ids, reports, CoreError, Result};
 
 const EXT: &str = ".zip";
@@ -43,6 +44,7 @@ pub struct Exported {
 /// committed, so a refused export fixes no numbers. The freeze is committed before the files are
 /// copied, so a kill can leave numbers fixed without a file, but never a file with loose numbers.
 pub fn export(conn: &Connection, data_dir: &Path, project_id: &str, share_root: &Path, date: &str, app_version: &str) -> Result<Exported> {
+    let date = check_date(date)?;
     // As D-010 asks of an export. The rows come through this connection, which sees the WAL anyway.
     if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
         log::warn!("export: checkpoint failed: {e}");

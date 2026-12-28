@@ -360,7 +360,8 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Shares a report copy through the system share sheet (https://developer.android.com/training/sharing/send,
+     * Shares a report copy, or an exported project (`.zip`, D-035, in the same cache folder),
+     * through the system share sheet (https://developer.android.com/training/sharing/send,
      * "Send binary content"). ShareCompat puts the stream into ClipData and adds the read grant
      * (androidx.core 1.5.0, https://developer.android.com/jetpack/androidx/releases/core), and
      * `Intent.createChooser` carries both onto the chooser intent, so the app picked there can read
@@ -373,7 +374,7 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(PdfArgs::class.java)
         val file = reportCopy(invoke, args) ?: return
         val chooser = ShareCompat.IntentBuilder(activity)
-            .setType(PDF)
+            .setType(if (file.extension == "zip") ZIP else PDF)
             .setStream(uriFor(file))
             .setChooserTitle(args.title ?: "")
             .createChooserIntent()
@@ -427,8 +428,8 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
                 Log.i(TAG, "$what: started for ${file.name} (${file.length()} bytes)")
                 invoke.resolve()
             } catch (e: ActivityNotFoundException) {
-                Log.w(TAG, "$what: no app for $PDF")
-                invoke.reject("no app to $what a PDF", NO_APP)
+                Log.w(TAG, "$what: no app for ${file.extension}")
+                invoke.reject("no app to $what a ${file.extension}", NO_APP)
             }
         }
     }
@@ -454,6 +455,7 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         // Report copies made by the Rust side (`reports::share_copy`); `reports/` in camera_capture_paths.xml.
         const val REPORTS = "reports"
         const val PDF = "application/pdf"
+        const val ZIP = "application/zip"
         const val NO_APP = "no_app"
         // Codes of the rejections the app translates (src/lib/pluginError.ts keeps the list).
         const val NO_CAMERA_APP = "no_camera_app"
