@@ -71,7 +71,7 @@ The installer is compressed, so a search in it finds nothing. New CI step after 
 
 **P30, on Martín's go** (project "Perf A1 4a" as in D-033, rebuilt if deleted; local `dev-seed` build with the CI key and the installed versionCode, then the CI APK back):
 - one fraction only (about 19 open, 57 photos): checks the slope for open entries;
-- 56 open + 95 closed (estimate ≈ 660): the question appears; generate anyway and measure with `pss-app-fast.sh`. **Pass:** within ±30 MB of the estimate. Outside it, refit before the merge.
+- 56 open + 95 closed (estimate ≈ 660): the question appears; generate anyway and measure with `pss-app-fast.sh`. **Pass:** the estimate is never below the measured peak (Martín, 2026-12-28, D-034; it replaces "within ±30 MB, else refit").
 - First fix that script so its on-device loop ends with it (known flaw, D-033).
 - Martín, by touch: the question, Cancelar, leaving a fraction out.
 

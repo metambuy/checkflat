@@ -1416,11 +1416,11 @@ Seen and left as it is: the other confirmations on the project and projects scre
 **P30 measurement: how it was prepared (run on 2026-12-28, results below).**
 - **Build:** `spikes/out/p30-8a/checkflat-devseed-122.apk` (gitignored), `dev-seed` with `VITE_SPIKES=1`, versionCode 122, CI key (certificate `2273d7f4…`). Built from `d9b0048`, the app code of the PR. **Different from the plan:** versionCode 122 instead of the installed one, because the phone was not attached. It is above every earlier CI build and not above the PR's own, so `adb install -r` works in both directions of the swap and no data is lost.
 - **Steps:** (1) read the installed versionCode (must be ≤ 122), install with `-r`; (2) open "Perf A1 4a" (rebuild it as in D-033 if it is gone), and with Dev → Seed add closed observations until `ZC` has 95; (3) each run from a force-stop, the A1 plan opened, zoomed and panned, then `spikes/report-peak.sh <serial> <label> <estimate>` and Gerar; (4) the PR's CI APK back with `-r`.
-- **Runs:** fraction A alone (about 19 open and 57 photos: ≈ 389 MB) and everything (56 open, 95 closed: ≈ 660 MB, with the question), twice each. The estimate is recomputed from the real counts. **Pass:** within ±30 MB. Outside it, refit before the merge.
+- **Runs:** fraction A alone (about 19 open and 57 photos: ≈ 389 MB) and everything (56 open, 95 closed: ≈ 660 MB, with the question), twice each. The estimate is recomputed from the real counts. **Pass (as planned):** within ±30 MB. Outside it, refit before the merge. *(Replaced on 2026-12-28, see Martín's decision below.)*
 - `spikes/report-peak.sh` applies D-029's peak rule to the two samplers. Rehearsed on the emulator with a small report; the emulator's number says nothing about the P30.
 - **By touch (Martín):** the question, Cancelar, leaving a fraction out.
 
-**P30 result (2026-12-28, on Martín's go): outside the pass rule. The estimate is too high, never too low.**
+**P30 result (2026-12-28, on Martín's go): outside the planned ±30 MB. The estimate is too high, never too low.**
 - The dev-seed build 122 went over the installed CI build 116 with `-r`. "Perf A1 4a" was still there; 55 closed observations were added (95 in `ZC`). They were closed in the open Visita 2, so they are also listed on the cover (text only; in D-033 the closed ones were not). Afterwards CI build 123 went back with `-r`.
 - The question appeared with 56, 168 and 95; Back closed it and no report was made.
 
@@ -1438,4 +1438,10 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 - **Time:** the full report took 32 to 39 s, within the 60 s limit.
 - **The measurement script had a fault, fixed:** it read the fast sampler's file before the last block was written. The A1 to B2 figures were computed again from the complete files. The sampler now also records the app's swap and the phone's free memory.
 
-**Pending.** Martín's decision on the estimate: keep the formula as an upper bound, or refit it. Martín's touch check (the question, Cancelar, leaving a fraction out). Windows by hand (the preview).
+**Martín's decision (2026-12-28): the current estimate stays, as a deliberate upper bound.**
+- **The pass rule is now "never below measured"**, in place of ±30 MB. The formula meets it: 29 to 87 MB above the runs of 2026-12-28, and 0 to 2 MB above those of 2026-12-18 (D-033, 600 px closed crops), all by D-029's peak rule.
+- **Why not refit:** the joint fit would be 22 to 40 MB too low for the 2026-12-18 runs with 56 open, so the question could stay away when memory is short.
+- **The cost, accepted:** the app sometimes asks when the report would have fitted (with 56 open, from 88 closed entries). It never blocks.
+- **Limits of the rule:** on the 2026-12-18 runs there is almost no margin, and D-033's worst case (the largest renderer value of the run) is still up to about 28 MB above the estimate. When a crop or photo size changes, measure again and check this rule.
+
+**Pending.** Martín's touch check (the question, Cancelar, leaving a fraction out). Windows by hand (the preview).
