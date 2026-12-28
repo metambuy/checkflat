@@ -196,3 +196,37 @@ Each finding is checked against the code before any change; one commit and one r
 # Known limits
 - One direction: laptop work on a project is lost on Substituir. Merging belongs to C1 (sync).
 - The phone does not know which reports the laptop made, so an empty visit already named in a laptop report can still be cancelled on the phone.
+
+---
+
+# 8b progress (2026-12-28, temporary: remove when 8b is done)
+
+**State:** nothing of the archive itself is written yet. All gates were green at 62e5c7b: Rust 231 passed, frontend 201 passed, `pnpm check`, clippy. No migration needed so far.
+
+## Done
+- **Groundwork** (62e5c7b), no behaviour visible to the user except a "no free space" message when a write finds the disk full:
+  - `zip` ~7.2 without features; `serde_json` with `float_roundtrip` (without it a position may read back one digit off).
+  - `error.rs`: `ArchiveProblem` and code `no_space`; texts in `errors.ts` and `i18n/`; `detail` passed on in `src-tauri/src/error.rs`.
+  - `sequences::freeze_numbered` (every sequence with numbers); no test of its own yet, no caller yet.
+  - `paths.rs`: `staging_archive`, `referenced_files`, `quarantine_unreferenced` (taken out of the startup sweep, which uses them).
+  - Now `pub(crate)`: `check_date`, `check_attendees`, `check_pos`, and in `reports.rs` `write_via_part`, `part_of`, `purge_share_copies`, `touch`, `is_stamp`, `name_base`.
+
+## In progress: format and export
+- **Missing, all of it:** `crates/checkflat-core/src/archive/{mod,format,export,import}.rs` and `pub mod archive;` in `lib.rs`.
+- **The action that did not run:** the session was cut off after `pub mod archive;` was added and before the module's files were written, so the crate did not compile (E0583). There is no record of the lost call itself. The line was taken out again for the groundwork commit; nothing else was lost.
+
+## Next, in order
+1. `format` and `export`, with round-trip, WAL and freeze tests. 2. `import`, with a failure and a kill after each step. 3. Hostile-input tests. 4. Report history (`pdfElsewhere`). 5. Commands and plugin (`sharePdf` accepts `.zip`). 6. UI. 7. Prepare plans. 8. Android fixture and the Windows tests. 9. Version 0.2.0. 10. Docs (D-035), emulator checks B1 to B6, mutation checks, PR, CI green, stop.
+
+## Decisions made while building (design for steps 1 to 6, not built yet unless listed above)
+- **`zip` ~7.2, not newer:** 7.4 needs Rust 1.88, 9.x needs 1.89; ours is 1.85.
+- **Rows** are typed structs that refuse unknown fields; ids and `file_path` are not trusted from the file. A test compares the exported columns with `PRAGMA table_info`.
+- **Read the manifest before checking entry names,** so a newer format says "Atualize a aplicação" and not "unexpected contents".
+- **Export:** checks for limits and missing plan PDFs run before the freeze is committed, so a refused export fixes no numbers; the freeze is committed before the files are copied, so a kill can leave numbers fixed but never a file with loose ones. An unreadable photo counts as missing.
+- **The export is written straight into the share cache** (`reports/<project>/<stamp>/<name>.zip`); Guardar and Partilhar both use that copy. Gone after the 24 h purge: `archive_gone`.
+- **Proposed limits:** archive 2 GiB, 20,000 entries, JSON 64 MiB, plan 200 MiB, photo 10 MiB and 1600 px.
+- **Import** takes the choice as new, replace or copy (the copy's name comes from the UI, translated). A failure before the commit removes the files it had placed.
+- **Substituir** keeps the laptop's counters only for sequences frozen there: a counter that no report used would only leave a gap. This is narrower than "higher counters" in section 3.
+- **"Newer on this computer"** means the local project row, or an observation also in the file, was changed later than the file's. Work done here before the phone's last change is not detected; the normal question already says it is replaced.
+- **Phone report entries no longer in the file** go to the trash entry on Substituir; reports with a PDF here stay.
+- **Checked in the plugin sources:** `tauri-plugin-fs` opens `content://` with mode `wt`, so an existing file should be truncated; to be confirmed on the emulator (B2).
