@@ -32,7 +32,7 @@ fn row_to_visit(r: &Row<'_>) -> rusqlite::Result<Visit> {
 }
 
 /// `yyyy-mm-dd`, a real calendar date, in exactly that spelling (so the stored text sorts).
-fn check_date(date: &str) -> Result<String> {
+pub(crate) fn check_date(date: &str) -> Result<String> {
     let fmt = format_description!("[year]-[month]-[day]");
     let d = date.trim();
     let ok = Date::parse(d, fmt).ok().and_then(|p| p.format(fmt).ok()).is_some_and(|back| back == d);
@@ -43,7 +43,7 @@ fn check_date(date: &str) -> Result<String> {
     }
 }
 
-fn check_attendees(attendees: &str) -> Result<String> {
+pub(crate) fn check_attendees(attendees: &str) -> Result<String> {
     let a = attendees.trim();
     if a.chars().count() > ATTENDEES_MAX {
         return Err(CoreError::Validation(format!("attendees longer than {ATTENDEES_MAX} characters")));

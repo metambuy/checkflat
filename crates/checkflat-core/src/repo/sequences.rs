@@ -44,6 +44,21 @@ pub fn freeze<'a>(conn: &Connection, project_id: &str, keys: impl IntoIterator<I
     Ok(added)
 }
 
+/// Freezes every sequence of the project that has issued a number: it has an observation, or its
+/// counter is past 1 (migration 3's rule). A project export does this (D-035): on the computer the
+/// numbers may be printed in a report this device never sees.
+pub fn freeze_numbered(conn: &Connection, project: &Project, source: FreezeSource) -> Result<usize> {
+    let mut stmt = conn.prepare("SELECT DISTINCT seq_key FROM observation WHERE project_id = ?1")?;
+    let mut keys: Vec<String> = stmt.query_map([&project.id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    if project.next_seq > 1 {
+        keys.push(String::new());
+    }
+    if project.seq_scope == Scope::Fraction {
+        keys.extend(fractions::list(conn, &project.id)?.into_iter().filter(|f| f.next_seq > 1).map(|f| f.code));
+    }
+    freeze(conn, &project.id, keys.iter().map(String::as_str), source)
+}
+
 /// Whether the sequence is frozen (`seq_key` compared `NOCASE`, as the observation UNIQUE does).
 pub fn is_frozen(conn: &Connection, project_id: &str, seq_key: &str) -> Result<bool> {
     Ok(conn

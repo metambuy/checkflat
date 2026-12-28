@@ -124,7 +124,7 @@ fn check_stamp(stamp: &str) -> Result<()> {
     }
 }
 
-fn is_stamp(stamp: &str) -> bool {
+pub(crate) fn is_stamp(stamp: &str) -> bool {
     !stamp.is_empty() && stamp.len() <= 40 && stamp.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -192,6 +192,13 @@ fn fractions_part(names: &[String]) -> String {
     format!("{first}{suffix}")
 }
 
+/// The project name as the start of a readable file name (also an exported project's, D-035).
+pub(crate) fn name_base(project_name: &str) -> String {
+    let collapsed = clean_part(project_name);
+    let trimmed = cut(&collapsed, NAME_MAX_BYTES).trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    if trimmed.is_empty() { NAME_FALLBACK.to_string() } else { trimmed.to_string() }
+}
+
 /// The name a recipient sees: `"<project name> - <fractions> - <date> - <LANG>.pdf"`, `date` as
 /// `yyyy-mm-dd`, `lang` the report's language code (`pt` → `PT`), so the EN and PT reports of one
 /// day differ (Martín's P30 check, D-028). `fractions` are the names [`fraction_names`] gives
@@ -200,9 +207,7 @@ fn fractions_part(names: &[String]) -> String {
 /// dots and hyphens at both ends (no hidden file, no trailing space from the cut). Accents are
 /// kept. An empty project name is [`NAME_FALLBACK`].
 pub fn display_name(project_name: &str, fractions: &[String], date: &str, lang: &str) -> String {
-    let collapsed = clean_part(project_name);
-    let trimmed = cut(&collapsed, NAME_MAX_BYTES).trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
-    let base = if trimmed.is_empty() { NAME_FALLBACK } else { trimmed };
+    let base = name_base(project_name);
     let fractions = fractions_part(fractions);
     let sep = if fractions.is_empty() { String::new() } else { format!(" - {fractions}") };
     format!("{base}{sep} - {date} - {}.pdf", lang.to_ascii_uppercase())
@@ -233,7 +238,7 @@ fn stamp_in<'a>(project_id: &str, file: &'a str) -> Option<&'a str> {
 /// file is removed on failure (a failed removal is logged unless there was nothing to remove). So
 /// `dest` is always whole, and a rule about these writes (the Windows lock handling in D-029) is
 /// changed once.
-fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let written = std::fs::File::create(part).and_then(|mut f| {
         fill(&mut f)?;
         f.sync_all()?;
@@ -251,7 +256,7 @@ fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File
 }
 
 /// `<name>.part` next to `dest`.
-fn part_of(dest: &Path) -> Result<PathBuf> {
+pub(crate) fn part_of(dest: &Path) -> Result<PathBuf> {
     let Some(file_name) = dest.file_name() else { return Err(CoreError::Validation("path without a file name".into())) };
     let mut part_name = file_name.to_os_string();
     part_name.push(".part");
@@ -377,7 +382,7 @@ pub fn share_copy(data_dir: &Path, project_id: &str, report_id: &str, share_root
 }
 
 /// Sets the file's modified time to now: a share copy's age counts from its last hand-off.
-fn touch(p: &Path) -> std::io::Result<()> {
+pub(crate) fn touch(p: &Path) -> std::io::Result<()> {
     std::fs::File::options().write(true).open(p)?.set_modified(SystemTime::now())
 }
 
@@ -425,7 +430,7 @@ pub fn delete(data_dir: &Path, share_root: &Path, project_id: &str, report_id: &
 /// Removes files older than [`SHARE_COPY_MAX_AGE`] under `share_root`: in the project folders (the
 /// flat copies of Sprint 6a) and in their per-report folders, then the folders left empty. A file
 /// that cannot be removed (held open on Windows) is logged and stays. Never follows symlinks.
-fn purge_share_copies(share_root: &Path, now: SystemTime) {
+pub(crate) fn purge_share_copies(share_root: &Path, now: SystemTime) {
     let Ok(dirs) = std::fs::read_dir(share_root) else { return };
     for d in dirs.flatten() {
         let dir = d.path();
