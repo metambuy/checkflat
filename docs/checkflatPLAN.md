@@ -184,6 +184,46 @@ Note: observations belong to the project (not one visit) so they can carry over;
       - The report-language select is set once from the UI language (`ReportCard.svelte:17`); another project's run answers `report_busy` without naming it; Generate with no observations makes a cover with no hint; with a run in progress Back on Projects backgrounds the app even with the delete dialog open (`App.svelte:65`).
       - `save_failed` says "close it and try again" for every I/O failure, also a read-only folder (`commands/report.rs:231`); PT wording: Eliminar/Apagar/Remover, two errors without a final period.
     - *Tooling and OCR leftovers:* `spikes/pss-app-fast.sh` (stderr, looser TOTAL parsing, header name); `share_copy` logs nothing when its part file cannot be removed (`reports.rs:245`); `followBackend` has no time bound (`jobs.ts:66-70`; a hung run would still hold the slot); `moveTaskToBack`'s boolean is unused (`CameraCapturePlugin.kt:384-387`).
+  - **Triage of that backlog for v0.2 (2026-12-29, against the code of PR #17; nothing fixed yet).**
+    - **Fix now:**
+      - Power cut can lose the last save: `synchronous = FULL` (`db.rs:39`).
+      - Photo originals and share copies stay in the cache until the next use: purge at startup. More weight since 8b, whose exports are share copies too.
+      - Gallery photo with no time zone in it is one hour off across a clock change: the wrong time is stored and printed.
+      - Back or Escape in the annotation editor drops the drawing: ask first, as the sheet does.
+    - **Later:**
+      - Kill between moving a photo and saving: the photo goes to the 7-day trash and the restored sheet does not say so.
+      - Kill between saving an observation and clearing its draft: it can be saved twice.
+      - Kill while a new camera photo is processed: the photo is not offered again.
+      - A draft older than its staged photos comes back without them.
+      - Lost camera result: "capture already in progress" until a restart.
+      - A recovered camera photo is not tied to the sheet it was taken for.
+      - Comment on why `viewPdf`/`sharePdf` have no permission file: with the next plugin change.
+      - Emoji print as a box.
+      - A plan title of about 85+ characters squeezes the project name in the report header.
+      - A damaged tile prints "Plan not prepared on this device".
+      - "N photos could not be read" is not kept with the report.
+      - Test that a description up to 150 mm stays whole.
+      - Memory of the sheet plus the annotation editor over a zoomed plan: measure in the next P30 session.
+      - A name of spaces only gets the generic message.
+      - No Cancel while the plan import reads the PDF.
+      - No "no pins yet" hint on the phone.
+      - Nothing says that Done in the annotation editor saves to the sheet only.
+      - Generate with no observations gives only a cover, with no hint.
+      - `save_failed` gives the wrong advice for a read-only folder.
+      - PT wording: Eliminar/Apagar/Remover, and errors without a final period.
+    - **Drop:**
+      - Share folder left when a project is deleted with its copy open on Windows: the startup purge above covers it.
+      - `tmp/` files of a dropped draft: the startup sweep takes them after a day.
+      - `check-fileprovider.sh` ignores providers without `FILE_PROVIDER_PATHS`: those are not FileProviders.
+      - Fragile spots in `photo_layout.rs` (caption distance, "Images" count, page-sort key): they have caused no trouble.
+      - typst-as-lib's extra copy of images and fonts: about 10 MB, inside every measured figure.
+      - Report language set once from the UI language: it can be changed next to Gerar.
+      - `report_busy` does not name the other project: the message is enough.
+      - Back on Projects with the delete dialog open during a run: harmless.
+      - `pss-app-fast.sh` notes: a measuring tool, reworked since (D-033, D-034).
+      - `share_copy` does not log a part file it cannot remove: already fixed in 7a.
+      - `followBackend` has no time limit: a hung run would hold the slot anyway.
+      - `moveTaskToBack`'s unused boolean: no effect.
   - **Backlog from the ultrareview of PR #10 — taken into Sprint 7a (2026-10-27, D-029; the third finding, the share copy's age, is fixed; the other two in 7a, D-030):**
     - ✅ *One atomic-write helper (7a):* `write_via_part`, `share_copy` and `save_copy` (`reports.rs`) each write "part file → fsync → rename → remove the part on failure" by hand, and the three already differ (`share_copy` does not fsync and drops the removal error, which also covers the `share_copy` leftover above). Make `write_via_part` take a closure that fills the part file (bytes or `std::fs::copy`) and call it from all three, so a change to the rule (the Windows lock handling in D-029) is made once. Nit; do it before the next change to any of the three.
     - ◐ *`reportRunning` from the backend after a reload (7a: adopted as a job, the card and `watchRunning` follow it; Back-at-root after an activity recreation is still not fixed, D-030):* `App.svelte` sets `reportRunning` from `watchRunning`, which counts only runs started by this page, so after an activity recreation mid-run Back on Projects closes the app and ends the run (`followBackend` follows the run for the card but does not register it in `jobs.ts`). Drive it from the backend as well (`followBackend` registers in `jobs.ts`, or `App` asks `api.reportRunning()`). Needs an Android check by the density-change route (`wm density`), which is how the page reload is provoked. Known and documented in D-029 ("Open after 6b"); not hit in normal use.

@@ -7,7 +7,7 @@
 - **Reports made on the phone** appear in the computer's history as "PDF no outro dispositivo".
 - A write that finds the disk full now says that there is no free space.
 - **One direction:** work done on the computer on a project is lost if the project is replaced by a new export.
-- **No database migration.** Tests: Rust 267 (was 231), frontend 205 (was 201). Emulator checks B1 to B6 in D-035, with one known limit: if Android closes the app while the save dialog is open, the saved file is empty and has to be saved again. P30, the real desktop app and Windows pending.
+- **No database migration.** Tests: Rust 267 (was 231), frontend 207 (was 201). Emulator checks B1 to B6 in D-035, with one known limit: if Android closes the app while the save dialog is open, the saved file is empty and has to be saved again. P30, upgrade from v0.1 and super review done (D-035). Windows is first tried in the preview.
 
 ## Sprint 8a: 2026-12-23 (memory question before a large report, codes missing from the fraction list, Windows release check; D-034)
 - **A question before a large report (Android).** When the report is estimated to need more memory than the phone may have, Gerar relatório asks first: "Relatório grande: 56 em aberto com 168 fotografias e 95 fechadas. Pode faltar memória neste telemóvel. Para o reduzir, deixe frações de fora e faça mais do que um relatório." [Cancelar] [Gerar mesmo assim]. It never blocks, and Cancelar fixes no numbers. The advice about fractions shows only when leaving one out would help. No question on the computer.

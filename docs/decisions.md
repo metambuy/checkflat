@@ -1483,7 +1483,8 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 
 **3. Import** (desktop).
 - The file is copied to `tmp/`, checked whole, then shown (name, date, counts). Not here: Importar, with the same ids. Already here: Substituir (asks again) or Criar cópia (new ids everywhere, made in the old ids' order so photos keep theirs).
-- **Order that survives a kill:** files placed → old rows saved in `projects/.trash/<id>-<stamp>/project.json` (7 days) → one transaction → files no longer used moved to the trash, report history written. Tested with a failure and a kill after each step.
+- **Order that survives a kill:** files placed → old rows saved in `projects/.trash/<id>-<stamp>/project.json` (7 days) → one transaction → the phone's reports written to the history → files no longer used moved to the trash. Tested with a failure and a kill after each step.
+- **What a kill can still lose:** if the app is killed between the database commit and writing the history, the project is complete (rows, plans, photos, numbers) but the reports made on the phone are missing from its history on the computer. Their PDFs are on the phone, and reports made on the computer stay. Nothing repairs this at the next start; **importing the same file again with Substituir restores the entries** (tested).
 - **Substituir keeps the laptop's higher counter for every sequence frozen there,** so a number printed there is not given out again. Imported freezes count as the laptop's own; the only effect is a possible gap in numbers given out on the laptop. A counter that no freeze covers is not kept.
 - **"Newer on this computer"** means that the project's row, or an observation also in the file, changed here after the file's version. Work done here before the phone's last change is not detected; the normal question already says it is replaced.
 - **Refused while any report is being generated,** not only that project's (one run at a time anyway).
@@ -1492,7 +1493,7 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 
 **4. Plans after an import.** The project screen on the computer prepares the plans without tiles, one after another, with progress; Gerar waits for it. Leaving pauses it. If a plan fails, the screen names it and Gerar becomes available.
 
-**Tests: Rust 267 (231 before 8b, 4 ignored), frontend 205 (201).** `pnpm check` and clippy `-D warnings` clean.
+**Tests: Rust 267 (231 before 8b, 4 ignored), frontend 207 (201).** `pnpm check` and clippy `-D warnings` clean.
 - **Fixture** `crates/checkflat-core/tests/fixtures/android-0.2.0.zip` (55 KB): a made-up project (drawn plans and photos, no client data) exported by the 0.2.0 APK on the emulator. Every row and file is compared after an import and a report is made from it, also in the Windows job.
 - **Windows rules, tested in that job:** a data folder with accents and spaces and file paths over 260 characters; a plan and two photos held open during a Substituir (it succeeds, and the next start moves what could not be moved).
 - **Mutation checks:** core 26, of which 25 fail a test. The survivor is the JSON limit in `entry_limit`: `read_entry` applies the same limit again. Plan preparation: 4 of 4.
@@ -1515,17 +1516,31 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 
 **The desktop screens** were driven in a headless Chrome with a stubbed backend: import, both questions, a report in progress, copy, damaged file, cancelled picker, plans waiting and failing. It found that Escape did nothing in the import dialog; fixed. The real desktop app: see the Mac run below.
 
-**P30 (2026-12-29, CI build 130 installed over 123).** Exporting was "pretty much instant" (Martín, not timed with a clock; limit 5 s). Two exports of one project, with two observations added in between: 3,007,825 bytes (1 plan, 11 observations, 11 photos) and 3,446,421 bytes (13 and 13, with all 11 earlier photos), no missing photos. Guardar works. A larger project was exported to Drive and then deleted on the phone; its archive's size and content were not checked.
+**P30 (2026-12-29, CI build 130 installed over 123).** Exporting was "pretty much instant" (Martín, not timed with a clock; limit 5 s). Two exports of one project, with two observations added in between: 3,007,825 bytes (1 plan, 11 observations, 11 photos) and 3,446,421 bytes (13 and 13, with all 11 earlier photos), no missing photos. Guardar works. **"Perf A1 4a" exported in under 5 s** (Martín; CI build of PR #17), **so copying the files while the database is locked stays as designed.** That project was shared to Drive and then deleted on the phone; its archive's size and content were not checked.
 
 **Desktop app on the Mac (2026-12-29, dev build).** The October database went from schema 2 to 4 with its backup. After the import the app held the second archive's 13 observations, 13 photos and the plan's PDF, and the phone's three reports were in the history as made elsewhere. A report came out, **but with "Plan not prepared on this device" in place of every plan crop**. Cause: WKWebView cannot encode WebP (`tiles.ts`, known since D-024), so no plan can be prepared on a Mac. The Mac is not a target; WebView2 is Chromium, like the Android WebView, and should encode it. The plan's step 3 (sprint-8 plan, section 7) therefore could not cover preparing plans; the next check does, short of Windows itself.
 
 **Preparing plans in desktop Chrome (2026-12-29, headless Chrome 159 on the Mac).** The production frontend, under the app's CSP, on a copy of the imported data: the project screen prepared the project's A4 plan in about 3 s and the client's A1 plan in about 5 s (256 tiles each, all four levels), kept Gerar relatório disabled meanwhile, and enabled it at the end. The backend was a stub that wrote the tiles to disk; the core's `read_manifest` accepted them, and the report crate made the project's report from them: 13 pages, no "not prepared" box, crops, overview and pins in place. The nine entries it shares with the phone's own report have the same crops (mean pixel difference under 0.2 %; two different crops: 14 %). Not covered: WebView2, the asset protocol and the tile commands on Windows.
 
+**Upgrade from v0.1 (2026-12-29, emulator Android 15).** The v0.1 CI APK (run 87) with two made-up projects, then this PR's CI APK (run 133, commit `1e77a03`) over it with `adb install -r`. Both have two plans, seven photos (one with a drawing) and two deleted numbers, 02 and 04; one numbers per fraction and has a report, the other numbers per project and has none.
+- **Nothing lost:** `integrity_check` ok, schema 2 → 4 with its backup. Every v0.1 column of every project, fraction, plan, observation and photo is unchanged, except the links to the new visit. Every plan, tile, photo and report PDF is byte-identical.
+- **Numbers unchanged**, gaps included (A-01, A-03; and 1, 3, 5, 6 in the other project). All are fixed, also in the project with no report. The next new ones are A-05 (A-04, the last of its fraction, had been deleted) and 07: no deleted number is reused.
+- **Visita 1** exists in both, ended, with all their observations. **The old report** is in the history and opens.
+- **Exportar and Guardar work;** the core imports the file with its 2 plans, 1 visit, 4 observations and 7 photos.
+- The emulator's data was backed up first and put back afterwards.
+
+**v0.2 super review (Martín, `/ultrareview` on PR #17, 2026-12-29): four findings, all minor, all accurate.**
+1. **Fixed:** the phone's reports were written to the history last, so a failure while moving the old files left them out. Now they come first after the commit, each on its own. The case that remains is in part 3 above.
+2. **Fixed:** closing the import dialog while the file was being checked left its copy (up to 2 GB) in `tmp/` until a start a day later. The copy is now discarded when the check ends (`archive/pick.ts`).
+3. **Known limit, not changed:** a plan PDF over 200 MiB can be added to a project but not exported, and the message does not name the plan. The client's A1 plan is about 3 MB.
+4. **Fixed:** the name of a copy goes through the same rule as every project name.
+
+**No Windows test before the merge (Martín, 2026-12-29).** Preparing a plan and making a report after an import is therefore first tried on Windows on the friend's laptop.
+
 **Pending.**
 - Substituir over a project that has a report made on that computer, in the real app: the one Mac report was made after the last import, so that run did not exercise it (the core tests do).
 - **Windows (the preview).** Technical checklist: import dialog; **preparing an A1 plan in WebView2, and the crops in the report (covered so far only in Chrome on the Mac)**; the report; Substituir with a PDF open; upgrade from the preview build.
 - **Tell the client** that exporting fixes the project's numbers (plan §0).
-- The v0.2 super review, before the merge (Martín starts it).
 
 **Checklist for the friend (PT, to be sent as plain text).**
 1. No telemóvel, abra o projeto, toque em Exportar e depois em Guardar.
