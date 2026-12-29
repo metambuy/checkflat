@@ -7,6 +7,7 @@
   import { t } from "../i18n.svelte";
   import { pushBackHandler } from "../nav.svelte";
   import { formatDateTime } from "../report/format";
+  import { pickArchive } from "./pick";
   import ErrorBanner from "../components/ErrorBanner.svelte";
 
   let { onimported, onclose }: { onimported: (projectId: string) => void; onclose: () => void } = $props();
@@ -15,12 +16,15 @@
   let replacing = $state(false);
   let importing = $state(false);
   let error = $state<AppError | null>(null);
+  let closed = false;
   let box = $state<HTMLDivElement | null>(null);
 
   async function pick() {
     error = null;
     try {
-      preview = await api.pickProjectArchive(t("archive.import"));
+      const picked = await pickArchive({ pick: () => api.pickProjectArchive(t("archive.import")), closed: () => closed, discard: api.discardProjectArchive });
+      if (picked === "closed") return;
+      preview = picked;
       if (!preview) onclose();
     } catch (e) {
       error = asAppError(e);
@@ -54,7 +58,11 @@
 
   onMount(() => {
     void pick();
-    return pushBackHandler(() => (stepBack(), true));
+    const popBack = pushBackHandler(() => (stepBack(), true));
+    return () => {
+      closed = true;
+      popBack();
+    };
   });
   // The pressed button goes away with each step: the focus stays in the dialog.
   $effect(() => {
