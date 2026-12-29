@@ -1,5 +1,16 @@
 # Changelog
 
+## Sprint 8c: 2026-12-29 (seven fixes before the client gets v0.2; D-036)
+- **A save survives a power cut.** Every save is on the disk before the app says it is done; a cut could lose the last ones.
+- **Old copies are removed at startup.** Camera and gallery originals and shared or exported copies older than 24 hours are deleted from the app's cache when it starts, not only at the next use. A photo still waiting to be recovered is never deleted.
+- **Gallery photos without a time zone** get the right time across a clock change: a photo from July added in December was one hour off. Dates already stored are not changed.
+- **Back in the drawing editor asks first** when the drawing was changed ("Descartar o desenho?"). Cancelar and Escape too.
+- **A photo recovered after Android closed the app** returns only to the form it was taken for. Otherwise a bar on every screen says that it is waiting, and each form asks "Juntar a esta observação?" [Juntar] [Não]. It stays until it is added or deleted (Eliminar).
+- **A lost camera result no longer blocks the camera** until the app is restarted, and the photo is recovered. The gallery had the same fault and has the same fix.
+- **An observation can no longer be saved twice** when Android closes the app right after Guardar.
+- **CI** also runs the camera plugin's own tests (new).
+- **No database migration.** Tests: Rust 273 (was 267), frontend 212 (was 207), camera plugin 6 (new). Emulator checks C1 to C7 in D-036. Not yet tried on the P30.
+
 ## Sprint 8b: 2026-12-28 (projects from the phone to the computer, version 0.2.0; D-035)
 - **Exportar (Android).** The project screen can put the whole project in one `.zip` file, to save (Guardar) or share (Partilhar). **Exporting fixes the project's numbers,** as a report does, and the app says so before it starts. The card shows the file's name and size and how many photos could not be read.
 - **Importar projeto (computer).** The Projects screen reads that file, checks all of it and shows what it holds before anything changes. If the project is already on the computer: **Substituir** (asks again, with a warning when the computer has newer changes) or **Criar cópia**. Reports made on the computer stay. What Substituir replaces is kept for 7 days in the app's trash.

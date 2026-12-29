@@ -184,20 +184,20 @@ Note: observations belong to the project (not one visit) so they can carry over;
       - The report-language select is set once from the UI language (`ReportCard.svelte:17`); another project's run answers `report_busy` without naming it; Generate with no observations makes a cover with no hint; with a run in progress Back on Projects backgrounds the app even with the delete dialog open (`App.svelte:65`).
       - `save_failed` says "close it and try again" for every I/O failure, also a read-only folder (`commands/report.rs:231`); PT wording: Eliminar/Apagar/Remover, two errors without a final period.
     - *Tooling and OCR leftovers:* `spikes/pss-app-fast.sh` (stderr, looser TOTAL parsing, header name); `share_copy` logs nothing when its part file cannot be removed (`reports.rs:245`); `followBackend` has no time bound (`jobs.ts:66-70`; a hung run would still hold the slot); `moveTaskToBack`'s boolean is unused (`CameraCapturePlugin.kt:384-387`).
-  - **Triage of that backlog for v0.2 (2026-12-29, against the code of PR #17; nothing fixed yet).**
+  - **Triage of that backlog for v0.2 (2026-12-29, against the code of PR #17). Sprint 8c did the four under "Fix now" and four of the "Later" ones (D-036).**
     - **Fix now:**
-      - Power cut can lose the last save: `synchronous = FULL` (`db.rs:39`).
-      - Photo originals and share copies stay in the cache until the next use: purge at startup. More weight since 8b, whose exports are share copies too.
-      - Gallery photo with no time zone in it is one hour off across a clock change: the wrong time is stored and printed.
-      - Back or Escape in the annotation editor drops the drawing: ask first, as the sheet does.
+      - Power cut can lose the last save: `synchronous = FULL` (`db.rs:39`). **Done in 8c (D-036).**
+      - Photo originals and share copies stay in the cache until the next use: purge at startup. More weight since 8b, whose exports are share copies too. **Done in 8c (D-036).**
+      - Gallery photo with no time zone in it is one hour off across a clock change: the wrong time is stored and printed. **Done in 8c (D-036).**
+      - Back or Escape in the annotation editor drops the drawing: ask first, as the sheet does. **Done in 8c (D-036).**
     - **Later:**
       - Kill between moving a photo and saving: the photo goes to the 7-day trash and the restored sheet does not say so.
-      - Kill between saving an observation and clearing its draft: it can be saved twice.
+      - Kill between saving an observation and clearing its draft: it can be saved twice. **Done in 8c (D-036).**
       - Kill while a new camera photo is processed: the photo is not offered again.
       - A draft older than its staged photos comes back without them.
-      - Lost camera result: "capture already in progress" until a restart.
-      - A recovered camera photo is not tied to the sheet it was taken for.
-      - Comment on why `viewPdf`/`sharePdf` have no permission file: with the next plugin change.
+      - Lost camera result: "capture already in progress" until a restart. **Done in 8c (D-036).**
+      - A recovered camera photo is not tied to the sheet it was taken for. **Done in 8c (D-036).**
+      - Comment on why `viewPdf`/`sharePdf` have no permission file: with the next plugin change. **Done in 8c (D-036).**
       - Emoji print as a box.
       - A plan title of about 85+ characters squeezes the project name in the report header.
       - A damaged tile prints "Plan not prepared on this device".
@@ -238,6 +238,7 @@ Note: observations belong to the project (not one visit) so they can carry over;
 - **Sprint 8** (plan `docs/sprint-8-plan.md`, approved 2026-12-23, no migration), in two parts:
   - **8a** (branch `sprint-8a`, PR #16, decision D-034): the question before a report the phone may lack the memory for; the two must-fixes for fraction codes with no row in the list (D-030 finding 4: selectable for a report; D-031 finding 8: a frozen number is never given out again, and such numbers lock the scope); the dev-seed check of the finished Windows installer. Emulator A1 to A6 in D-034. P30 measured on 2026-12-28: the estimate is 29 to 87 MB above the measured peak, never below; Martín keeps it as a deliberate upper bound (rule: never below measured). Martín's touch check on the P30 passed (2026-12-28). **Pending:** Windows (the preview).
   - **8b** (branch `sprint-8b`, decision D-035, version 0.2.0): the project archive. Export on Android (Guardar, Partilhar; it freezes the project's numbers and says so), import on the computer (preview, Substituir, Criar cópia), the plans prepared after an import, reports whose PDF is on the phone. The must-carry of D-033 (a reopened observation) and the code rules of the 8a review are covered by tests. Emulator B1 to B6 in D-035. **Pending:** the P30 with two visits, the desktop app on the Mac with those files, Windows (the preview), the v0.2 super review before the merge.
+  - **8c** (branch `sprint-8c`, decision D-036, no migration): seven fixes from the v0.1 backlog before the client gets v0.2: a save survives a power cut; the cache is purged at startup; gallery photos without a time zone; Back in the drawing editor asks; a recovered photo goes only to its own form; a lost camera result no longer blocks the camera; no second save after a kill.
 - *Exit*: two consecutive real visits on one project, report produced on the laptop. **→ v0.2 = MVP**
 
 ### M5 — Later (after v0.2 feedback)
