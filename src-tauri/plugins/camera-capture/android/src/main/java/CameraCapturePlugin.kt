@@ -1,6 +1,7 @@
 package com.checkflat.cameracapture
 
 import android.app.Activity
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -8,23 +9,23 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.core.app.ShareCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.exifinterface.media.ExifInterface
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -77,17 +78,68 @@ private class PickFailure(val code: String, message: String) : java.io.IOExcepti
 
 @TauriPlugin
 class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
+    /** The file the open camera writes to; null when no capture is live in this process. */
     private var pendingFile: File? = null
-    private var pickPending = false
-    // When the camera was launched (elapsedRealtime), for the "after … ms" in the result line.
-    private var captureStartedAt = 0L
 
-    // The pick that has not been settled yet. `pickImage` must always resolve (a path, or nothing
-    // when the user backed out); if the system never delivers the activity result, the lifecycle
-    // watchdog below settles it as a cancel, so the UI is never left waiting.
-    @Volatile private var pickInvoke: Invoke? = null
-    private var pickObserver: LifecycleEventObserver? = null
     private val main = Handler(Looper.getMainLooper())
+
+    // One camera or picker call at a time, and none of them may stay open for good (ResultSlot).
+    private val slot = ResultSlot(LOST_RESULT_GRACE_MS) { ms, run -> main.postDelayed(run, ms) }
+
+    /**
+     * The app's activity as it is now. `activity` is the first one of the process: Android can
+     * destroy it behind the camera and make another in the same process, and Tauri keeps the first
+     * one's result launcher, which then neither receives the result nor opens anything again (D-036).
+     */
+    private var host: Activity = activity
+
+    init {
+        activity.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            private fun ours(a: Activity) = a.javaClass == activity.javaClass
+            override fun onActivityCreated(a: Activity, state: Bundle?) { if (ours(a)) host = a }
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityResumed(a: Activity) { if (a === host) slot.resumed() }
+            override fun onActivityPaused(a: Activity) { if (a === host) slot.paused() }
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) { if (a === host) slot.destroyed() }
+        })
+    }
+
+    /**
+     * Starts `intent` from the live activity and hands its result to `onResult`, or calls `onLost`
+     * when it is not coming ([ResultSlot]); exactly one of the two, once. A call that cannot start
+     * rejects, by `noApp` when no app takes the intent. Each call has its own launcher, so a late
+     * result can never be taken for the next call's.
+     */
+    private fun launchForResult(invoke: Invoke, intent: Intent, noApp: () -> Unit, onLost: () -> Unit, onResult: (ActivityResult) -> Unit) {
+        var launcher: ActivityResultLauncher<Intent>? = null
+        val call = slot.begin {
+            launcher?.unregister()
+            onLost()
+        }
+        if (call == null) {
+            Log.w(TAG, "rejected (in progress)")
+            invoke.reject("capture already in progress")
+            return
+        }
+        try {
+            launcher = (host as ComponentActivity).activityResultRegistry.register("checkflat-${SystemClock.elapsedRealtimeNanos()}", StartActivityForResult()) { result ->
+                if (slot.settle(call)) {
+                    launcher?.unregister()
+                    onResult(result)
+                }
+            }
+            launcher.launch(intent)
+        } catch (e: Exception) {
+            slot.settle(call)
+            launcher?.unregister()
+            pendingFile?.let { pending.forget(it.absolutePath) }
+            pendingFile = null
+            Log.w(TAG, "could not start ${intent.action}", e)
+            if (e is ActivityNotFoundException) noApp() else invoke.reject(e.message ?: e.toString())
+        }
+    }
 
     /**
      * Display name of a picked file (content:// via ContentResolver, file:// via the path).
@@ -129,9 +181,7 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun capture(invoke: Invoke) {
-        // Tauri's PluginManager keeps a single activity-result callback; a second capture while the
-        // camera is open would orphan the first Invoke (its promise would never settle).
-        if (pendingFile != null || pickPending) {
+        if (slot.busy) {
             Log.w(TAG, "capture: rejected (in progress)")
             invoke.reject("capture already in progress")
             return
@@ -146,20 +196,34 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
             .putExtra(MediaStore.EXTRA_OUTPUT, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val page = host
         pendingFile = file
         // Persist the target before the camera opens: if Android kills this process while the
         // camera is in front, the photo still lands in this file and `pendingCaptures` finds it.
         // The form it is taken for goes with it: the photo returns to that one only (D-036).
         pending.add(file.absolutePath, form)
-        captureStartedAt = SystemClock.elapsedRealtime()
+        val startedAt = SystemClock.elapsedRealtime()
+        val after = { "after ${SystemClock.elapsedRealtime() - startedAt} ms" }
         Log.i(TAG, "capture: launching file=${file.name} api=${Build.VERSION.SDK_INT}")
-        try {
-            startActivityForResult(invoke, intent, "onCaptureResult")
-        } catch (e: ActivityNotFoundException) {
+        launchForResult(invoke, intent, noApp = { invoke.reject("no camera app available", NO_CAMERA_APP) }, onLost = {
+            pendingFile = null
+            Log.w(TAG, "capture: no result; exists=${file.exists()} bytes=${file.length()} ${after()}")
+            // The photo may be there without its result: the page that asked for it takes it. If that
+            // page went with its activity, or no photo has been saved yet, the note stays, and the
+            // photo is found when the page starts again (`pendingCaptures`).
+            val taken = file.length() > 0L && page === host && !page.isDestroyed
+            if (taken) pending.forget(file.absolutePath)
+            invoke.resolve(JSObject().apply { if (taken) put("path", file.absolutePath) })
+        }) { result ->
             pendingFile = null
             pending.forget(file.absolutePath)
-            Log.w(TAG, "capture: no camera app")
-            invoke.reject("no camera app available", NO_CAMERA_APP)
+            Log.i(TAG, "capture: result code=${result.resultCode} exists=${file.exists()} bytes=${file.length()} ${after()}")
+            if (result.resultCode != Activity.RESULT_OK || file.length() == 0L) {
+                file.delete()
+                invoke.resolve(JSObject()) // cancelled: no path
+            } else {
+                invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
+            }
         }
     }
 
@@ -208,26 +272,10 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
-    @ActivityCallback
-    fun onCaptureResult(invoke: Invoke, result: ActivityResult) {
-        val file = pendingFile
-        pendingFile = null
-        file?.let { pending.forget(it.absolutePath) }
-        val after = if (captureStartedAt > 0L) SystemClock.elapsedRealtime() - captureStartedAt else -1L
-        captureStartedAt = 0L
-        Log.i(TAG, "capture: result code=${result.resultCode} exists=${file?.exists()} bytes=${file?.length()} after $after ms")
-        if (result.resultCode != Activity.RESULT_OK || file == null || !file.exists() || file.length() == 0L) {
-            file?.delete()
-            invoke.resolve(JSObject()) // cancelled: no path
-            return
-        }
-        invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
-    }
-
     /** Photo Picker (Android 11+; backported by Play services; ACTION_OPEN_DOCUMENT fallback). */
     @Command
     fun pickImage(invoke: Invoke) {
-        if (pendingFile != null || pickPending) {
+        if (slot.busy) {
             invoke.reject("capture already in progress")
             return
         }
@@ -235,58 +283,13 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         val request = PickVisualMediaRequest.Builder().setMediaType(PickVisualMedia.ImageOnly).build()
         val intent = PickVisualMedia().createIntent(activity, request)
         Log.i(TAG, "pick: launching ${intent.action} (API ${Build.VERSION.SDK_INT})")
-        pickPending = true
-        pickInvoke = invoke
-        watchPick(invoke)
-        try {
-            startActivityForResult(invoke, intent, "onPickResult")
-        } catch (e: ActivityNotFoundException) {
-            pickPending = false
-            pickInvoke = null
-            unwatchPick()
-            invoke.reject("no photo picker available", NO_PHOTO_PICKER)
-        }
+        launchForResult(invoke, intent, noApp = { invoke.reject("no photo picker available", NO_PHOTO_PICKER) }, onLost = {
+            Log.w(TAG, "pick: no result; settling as cancelled")
+            invoke.resolve(JSObject())
+        }) { result -> picked(invoke, result) }
     }
 
-    /** After the picker took our activity away and gave it back, wait a moment for the result, then settle as a cancel. */
-    private fun watchPick(invoke: Invoke) {
-        activity.runOnUiThread {
-            var left = false
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE) left = true
-                if (event == Lifecycle.Event.ON_RESUME && left) {
-                    main.postDelayed({ pickLost(invoke) }, LOST_RESULT_GRACE_MS)
-                }
-            }
-            pickObserver = observer
-            (activity as? LifecycleOwner)?.lifecycle?.addObserver(observer)
-        }
-    }
-
-    private fun unwatchPick() {
-        val observer = pickObserver ?: return
-        pickObserver = null
-        activity.runOnUiThread { (activity as? LifecycleOwner)?.lifecycle?.removeObserver(observer) }
-    }
-
-    private fun pickLost(invoke: Invoke) {
-        if (pickInvoke !== invoke) return // the result arrived (or it was settled already)
-        Log.w(TAG, "pick: no activity result after the app resumed; settling as cancelled")
-        pickInvoke = null
-        pickPending = false
-        unwatchPick()
-        invoke.resolve(JSObject())
-    }
-
-    @ActivityCallback
-    fun onPickResult(invoke: Invoke, result: ActivityResult) {
-        if (pickInvoke !== invoke) {
-            Log.w(TAG, "pick: result code=${result.resultCode} arrived after the pick was settled; ignored")
-            return
-        }
-        pickInvoke = null
-        pickPending = false
-        unwatchPick()
+    private fun picked(invoke: Invoke, result: ActivityResult) {
         val uri = PickVisualMedia().parseResult(result.resultCode, result.data)
         Log.i(TAG, "pick: result code=${result.resultCode} uri=${uri != null}")
         if (uri == null) {
