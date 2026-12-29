@@ -1509,16 +1509,19 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 | B5 | 12 MB free, 27 MB export | ✅ "Não há espaço livre suficiente neste dispositivo.", nothing left in the cache; works once there is space |
 | B6 | 360 CSS px, font scale 1.3, PT and EN | ✅ no horizontal overflow, buttons whole; display reset |
 
-- 27 MB with 450 photos took 1.3 s (debug build, emulator). The P30's time is still to be measured (plan: discuss above 5 s).
+- 27 MB with 450 photos took 1.3 s (debug build, emulator). On the P30: see below.
 
 **CI (run 129, 2026-12-28): the three jobs passed.** APK 39,198,794 bytes (`main` before 8b: 38,828,782; +361 KB). In the Windows job the fixture import, its report and the held-files test passed, and the installer check found no dev-seed code (`checkflat.exe` 30,819,328 bytes).
 
-**The desktop screens** were driven in a headless Chrome with a stubbed backend: import, both questions, a report in progress, copy, damaged file, cancelled picker, plans waiting and failing. It found that Escape did nothing in the import dialog; fixed. **Not tried:** the real desktop app with its file dialog, and preparing a real plan after an import.
+**The desktop screens** were driven in a headless Chrome with a stubbed backend: import, both questions, a report in progress, copy, damaged file, cancelled picker, plans waiting and failing. It found that Escape did nothing in the import dialog; fixed. The real desktop app: see the Mac run below.
+
+**P30 (2026-12-29, CI build 130 installed over 123).** Exporting was "pretty much instant" (Martín, not timed with a clock; limit 5 s). Two exports of one project, with two observations added in between: 3,007,825 bytes (1 plan, 11 observations, 11 photos) and 3,446,421 bytes (13 and 13, with all 11 earlier photos), no missing photos. Guardar works. A larger project was exported to Drive and then deleted on the phone; its archive's size and content were not checked.
+
+**Desktop app on the Mac (2026-12-29, dev build).** The October database went from schema 2 to 4 with its backup. After the import the app held the second archive's 13 observations, 13 photos and the plan's PDF, and the phone's three reports were in the history as made elsewhere. A report came out with 9 pages, as on the phone, **but with "Plan not prepared on this device" in place of every plan crop**. Cause: WKWebView cannot encode WebP (`tiles.ts`, known since D-024), so no plan can be prepared on a Mac. The Mac is not a target; WebView2 is Chromium, like the Android WebView, and should encode it. The plan's step 3 (sprint-8 plan, section 7) therefore could not cover preparing plans, and **preparing a real plan after an import is still unproven on any computer**.
 
 **Pending.**
-- **P30 (Martín, CI build):** export a real project, time and size; Guardar and Partilhar to Drive; delete after an export; two visits with an export after each.
-- **Desktop app on the Mac** with both P30 archives: import, plans, report, Substituir. The archives are client data: never committed, deleted afterwards.
-- **Windows (the preview).** Technical checklist: import dialog; preparing an A1 plan in WebView2; the report; Substituir with a PDF open; upgrade from the preview build.
+- Substituir in the real app: only one report made on the Mac was found, dated after the last import, so the run does not show that a report made here outlives a replace (the core tests do).
+- **Windows (the preview).** Technical checklist: import dialog; **preparing an A1 plan in WebView2, and the crops in the report (not covered anywhere else)**; the report; Substituir with a PDF open; upgrade from the preview build.
 - **Tell the client** that exporting fixes the project's numbers (plan §0).
 - The v0.2 super review, before the merge (Martín starts it).
 
