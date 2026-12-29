@@ -203,6 +203,7 @@
   "annotate.done": "Concluir",
   "annotate.hint": "Desenhe com um dedo. Toque numa forma para a selecionar.",
   "annotate.hint_mouse": "Desenhe com o rato. Clique numa forma para a selecionar.",
+  "annotate.discard_confirm": "Descartar o desenho? O que alterou nesta foto perde-se.",
   "annotate.limit": "Limite do desenho atingido — anule ou apague uma forma",
   "pin.move": "Mover marcador",
   "pin.move_hint": "Arraste o marcador para a nova posição.",

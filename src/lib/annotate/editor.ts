@@ -154,3 +154,15 @@ export function commit(s: EditorState): Annotation | null {
   const shapes = validShapes(s.shapes);
   return shapes.length ? { v: 1, shapes } : null;
 }
+
+/**
+ * What Back, Escape and Cancel do in the editor (D-036): with the "Discard the drawing?" question open
+ * they close the question and the drawing stays; else they ask when Done would hand back something other
+ * than what the editor opened with; an untouched drawing just closes.
+ */
+export function leaveStep(s: EditorState | null, opened: Annotation | null, asking: boolean): "keep" | "ask" | "close" {
+  if (asking) return "keep";
+  if (!s) return "close"; // the picture has not loaded: nothing was drawn
+  const before = commit(initial(s.natural, opened));
+  return JSON.stringify(commit(s)) === JSON.stringify(before) ? "close" : "ask";
+}

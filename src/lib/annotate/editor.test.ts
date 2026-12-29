@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { begin, cancelStroke, commit, deleteSelected, end, initial, liveShape, pointBudget, setTool, undo, update, type EditorState } from "./editor.ts";
+import { begin, cancelStroke, commit, deleteSelected, end, initial, leaveStep, liveShape, pointBudget, setTool, undo, update, type EditorState } from "./editor.ts";
 import { MAX_POINTS, MAX_SHAPES, MAX_TOTAL_POINTS, parseAnnotation, type Annotation, type Shape, type XY } from "./model.ts";
 
 const natural = { w: 1600, h: 1200 };
@@ -244,4 +244,19 @@ test("initial copies the annotation's shapes and setTool is a no-op for the same
   assert.equal(setTool(s, "freehand"), s);
   assert.equal(setTool(s, "arrow").tool, "arrow");
   assert.equal(liveShape(s), null);
+});
+
+test("leaving the editor asks only when the drawing changed; with the question open it keeps the drawing", () => {
+  assert.equal(leaveStep(null, null, false), "close", "the picture has not loaded");
+  const empty = initial(natural, null);
+  assert.equal(leaveStep(empty, null, false), "close");
+  const drawn = drag(empty, [400, 300], [1200, 600]);
+  assert.equal(leaveStep(drawn, null, false), "ask", "a new shape would be lost");
+  assert.equal(leaveStep(drawn, null, true), "keep", "Back on the question goes back to the drawing");
+  assert.equal(leaveStep(undo(drawn), null, false), "close", "drawn and undone: nothing to lose");
+  const stored = commit(drawn);
+  const opened = initial(natural, stored);
+  assert.equal(leaveStep(opened, stored, false), "close", "opened and not touched");
+  assert.equal(leaveStep(setTool(opened, "arrow"), stored, false), "close", "another tool is no change");
+  assert.equal(leaveStep(undo(opened), stored, false), "ask", "a stored shape was removed");
 });
