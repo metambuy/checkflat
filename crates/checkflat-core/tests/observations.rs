@@ -4,7 +4,7 @@ use checkflat_core::error::CodeProblem;
 use checkflat_core::models::Plan;
 use checkflat_core::refs::Scope;
 use checkflat_core::repo::sequences::{self, FreezeSource};
-use checkflat_core::repo::{fractions, observations, plans, projects};
+use checkflat_core::repo::{fractions, observations, plans, projects, settings};
 use checkflat_core::rusqlite::Connection;
 use checkflat_core::{db, pdf, CoreError};
 use std::io::Cursor;
@@ -440,4 +440,31 @@ fn ref_settings_are_trimmed_once_and_stored_as_validated() {
     assert_eq!(preview, "LAM-01");
     assert_eq!(create(&conn, &plan, "").unwrap().display_ref, "LAM-01", "preview and stored value agree");
     assert!(matches!(projects::update_ref_settings(&conn, &pid, "LAM", "   ", Scope::Project), Err(CoreError::InvalidTemplate(_))));
+}
+
+/// D-036: the app closed between the save and the page clearing the sheet's draft brought the sheet
+/// back, ready to be saved a second time. The draft now goes in the save's own transaction: gone with a
+/// save that worked, still there after one that did not.
+#[test]
+fn saving_the_sheet_forgets_its_draft_and_a_failed_save_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, plan) = setup(dir.path());
+    let store = || settings::set(&conn, settings::SHEET_DRAFT, "{the sheet}").unwrap();
+    let draft = || settings::get(&conn, settings::SHEET_DRAFT).unwrap();
+    settings::set(&conn, settings::LANGUAGE, "pt").unwrap();
+    common::ensure_visit(&conn, &plan.project_id);
+
+    store();
+    let gone = checkflat_core::photos::PhotoInput { token: checkflat_core::ids::new_id(), taken_at: String::new(), annotation: None };
+    assert!(matches!(common::create_observation(&conn, dir.path(), &plan.id, 0.5, 0.5, "", "", std::slice::from_ref(&gone)), Err(CoreError::NotFound)));
+    assert_eq!(draft().as_deref(), Some("{the sheet}"), "nothing was saved: the input is still there to restore");
+    let saved = create(&conn, &plan, "").unwrap();
+    assert_eq!(draft(), None);
+
+    store();
+    assert!(observations::update_observation(&conn, dir.path(), &saved.id, "x", &[gone], &[], &[]).is_err());
+    assert_eq!(draft().as_deref(), Some("{the sheet}"));
+    observations::update_observation(&conn, dir.path(), &saved.id, "x", &[], &[], &[]).unwrap();
+    assert_eq!(draft(), None);
+    assert_eq!(settings::get(&conn, settings::LANGUAGE).unwrap().as_deref(), Some("pt"), "only the draft goes");
 }

@@ -6,6 +6,7 @@
 import { parseAnnotation, type Annotation } from "../annotate/model.ts";
 import type { StagedPhoto } from "../api";
 
+/** The core deletes this setting in the transaction that saves the sheet (`settings::SHEET_DRAFT`). */
 export const DRAFT_KEY = "sheet_draft";
 /** Same as the `tmp/` rule for staged files: an older draft has nothing left to recover. */
 export const MAX_AGE_MS = 24 * 3600 * 1000;
@@ -143,6 +144,8 @@ export interface DraftSaver {
   schedule(d: SheetDraft): void;
   /** Write now; resolves when it is stored. */
   flush(d: SheetDraft): Promise<void>;
+  /** Before the sheet is saved: what is pending is written, and nothing is on its way that could store the draft again after the save has deleted it (D-036). */
+  drain(): Promise<void>;
   /** Forget the draft: cancels a pending write, then stores "". */
   clear(): Promise<void>;
 }
@@ -175,6 +178,7 @@ export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 
       latest = d;
       return write();
     },
+    drain: write,
     clear() {
       cancelTimer();
       latest = null;

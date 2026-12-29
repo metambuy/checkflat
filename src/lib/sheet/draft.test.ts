@@ -84,6 +84,27 @@ test("saver: flush writes now; clear cancels a pending write and is not overtake
   }
 });
 
+test("saver: drained before a save, nothing is left that could store the draft again after it (D-036)", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const log: string[] = [];
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => (release = r));
+    const s = createDraftSaver(async (r) => { await slow; log.push(JSON.parse(r).description); }, 400);
+    void s.flush(draft({ description: "first" })); // still on its way to the database
+    s.schedule(draft({ description: "typed just before Save" }));
+    const saved = s.drain().then(() => log.push("save"));
+    release();
+    await saved;
+    assert.deepEqual(log, ["first", "typed just before Save", "save"]);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(log.length, 3, "no write after the save");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 const deps = (over: Partial<RecoveryDeps> = {}): RecoveryDeps & { cleared: number } => {
   const d = {
     cleared: 0,
