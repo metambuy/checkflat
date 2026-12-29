@@ -8,6 +8,7 @@ import { api, deviceTimeZone, utcOffsetMin, type StagedPhoto } from "./api";
 import { devlog } from "./devlog";
 import { pluginError } from "./pluginError";
 import { isAndroid } from "./platform";
+import type { PendingCapture } from "./sheet/draft";
 
 const since = (t0: number) => Math.round(performance.now() - t0);
 const why = (e: unknown) => String((e as { message?: unknown } | null)?.message ?? e);
@@ -31,13 +32,16 @@ async function timed(kind: "camera" | "pick", get: () => Promise<string | null>)
   }
 }
 
-async function pathFrom(command: "capture" | "pick_image" | "take_recovered_capture"): Promise<string | null> {
-  const r = await invoke<{ path?: string | null }>(`plugin:camera-capture|${command}`);
+async function pathFrom(command: "capture" | "pick_image", args?: Record<string, unknown>): Promise<string | null> {
+  const r = await invoke<{ path?: string | null }>(`plugin:camera-capture|${command}`, args);
   return r.path ? r.path : null;
 }
 
-/** System camera app → path of the captured file, or null when cancelled. */
-export const capturePath = () => timed("camera", () => pathFrom("capture"));
+/**
+ * System camera app → path of the captured file, or null when cancelled. `form` is the open sheet's id:
+ * if Android closes the app meanwhile, the photo goes back to that sheet only (sheet/draft.ts).
+ */
+export const capturePath = (form: string) => timed("camera", () => pathFrom("capture", { form }));
 
 /** Formats the core can decode. HEIC is not offered on desktop: only the Android plugin converts it (D-022). */
 const DESKTOP_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"];
@@ -53,8 +57,10 @@ async function pickFile(): Promise<string | null> {
  */
 export const pickPath = (): Promise<string | null> => timed("pick", async () => ((await isAndroid()) ? pathFrom("pick_image") : pickFile()));
 
-/** A photo taken while Android killed the app (see the plugin), once; null when there is none. */
-export const recoveredCapturePath = () => pathFrom("take_recovered_capture");
+/** Photos taken while Android had closed the app (see the plugin), oldest first, until `forgetCapture`. */
+export const pendingCaptures = () => invoke<{ captures: PendingCapture[] }>("plugin:camera-capture|pending_captures").then((r) => r.captures);
+/** The photo is stored with an observation, or was given up: it is not offered again and its original goes. */
+export const forgetCapture = (path: string) => invoke<void>("plugin:camera-capture|forget_capture", { path });
 
 /** Process a file from the plugin: orientation, ≤ 1600 px JPEG, capture time. */
 export async function stagePath(path: string): Promise<StagedPhoto> {
@@ -70,7 +76,7 @@ export async function stagePath(path: string): Promise<StagedPhoto> {
 }
 
 export const captureStagedPhoto = async (): Promise<StagedPhoto | null> => {
-  const p = await capturePath();
+  const p = await capturePath("");
   return p ? stagePath(p) : null;
 };
 export const pickStagedPhoto = async (): Promise<StagedPhoto | null> => {

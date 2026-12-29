@@ -21,20 +21,21 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct CameraCapture<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> CameraCapture<R> {
-    /// Opens the system camera and blocks until the user takes a photo or cancels.
+    /// Opens the system camera and blocks until the user takes a photo or cancels. `form` names the
+    /// form the photo is for, should it have to be recovered ([`Self::pending_captures`]).
     /// Must not be called on the main thread (use an async command).
-    pub fn capture(&self) -> crate::Result<CaptureResponse> {
-        self.0.run_mobile_plugin("capture", ()).map_err(Into::into)
+    pub fn capture(&self, form: String) -> crate::Result<CaptureResponse> {
+        self.0.run_mobile_plugin("capture", CaptureArgs { form }).map_err(Into::into)
     }
 
-    /// A capture that finished while the app was not running (see the Kotlin side); `None` path when there is none.
-    pub fn take_recovered_capture(&self) -> crate::Result<CaptureResponse> {
-        self.0.run_mobile_plugin("takeRecoveredCapture", ()).map_err(Into::into)
-    }
-
-    /// The captures waiting to be recovered, left as they are (the startup cleaning must not remove them).
+    /// The captures that finished while the app was not running, left as they are.
     pub fn pending_captures(&self) -> crate::Result<PendingCaptures> {
         self.0.run_mobile_plugin("pendingCaptures", ()).map_err(Into::into)
+    }
+
+    /// Ends the wait of a pending capture and deletes its original.
+    pub fn forget_capture(&self, path: String) -> crate::Result<()> {
+        self.0.run_mobile_plugin("forgetCapture", ForgetArgs { path }).map_err(Into::into)
     }
 
     /// Opens the system Photo Picker and blocks until the user picks an image or cancels.

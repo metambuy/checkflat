@@ -12,11 +12,13 @@
   import { errorText } from "../errors";
   import { t } from "../i18n.svelte";
   import { livePreview } from "../livePreview";
-  import { capturePath, pickPath, stagePath } from "../photoSource";
+  import { capturePath, forgetCapture, pickPath, stagePath } from "../photoSource";
   import { isAndroid } from "../platform";
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
   import type { SheetState } from "../sheet/draft";
+  import { recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
+  import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
   import type { Annotation } from "../annotate/model";
   import AnnotationEditor from "../annotate/AnnotationEditor.svelte";
@@ -60,6 +62,12 @@
   let fraction = $state(untrack(() => initial?.fraction ?? ""));
   let description = $state(untrack(() => initial?.description ?? observation?.description ?? ""));
   let photos = $state<PhotoSet>(untrack(() => (initial ? { existing: [], staged: initial.staged, removed: initial.removed, annotations: initial.annotations } : noPhotos)));
+  /** This opening of the sheet; a restored draft keeps the id it had, so its camera photo finds it (D-036). */
+  const formId = untrack(() => initial?.formId || crypto.randomUUID());
+  let captures = $state<string[]>(untrack(() => initial?.captures ?? []));
+  /** The recovered photos answered "Não" in this sheet; the next one waiting is then offered. */
+  let declined = $state<string[]>([]);
+  const offered = $derived(recoveredPhoto(declined));
   let phase = $state<Phase>("idle");
   /** The photo open in the annotation editor. */
   let annotating = $state<PhotoItem | null>(null);
@@ -94,14 +102,30 @@
     if (!editing) previewer.update(typed);
   });
 
-  const snapshot = (): SheetState => ({ fraction, description, staged: photos.staged, removed: photos.removed, annotations: photos.annotations });
+  const snapshot = (): SheetState => ({ formId, captures, fraction, description, staged: photos.staged, removed: photos.removed, annotations: photos.annotations });
   // Every change of the input goes to the plan screen, which keeps the draft stored while the sheet is open.
   $effect(() => {
     const s = snapshot();
     untrack(() => void onstate?.(s, false));
   });
 
+  /** The photos recovered into this sheet are stored with its draft first; only then are their originals forgotten. */
+  async function settleCaptures(paths: string[]) {
+    if (paths.length === 0) return;
+    await onstate?.(snapshot(), true);
+    for (const p of paths) await forgetCapture(p).catch((e) => console.warn("[recovery] the original stays pending", e));
+  }
+  function addRecovered() {
+    if (!offered || saving || !canAdd(photos, blocked)) return;
+    const r = offered;
+    takeRecovered(r);
+    photos = addStaged(photos, r.photo);
+    captures = [...captures, r.path];
+    void settleCaptures([r.path]);
+  }
+
   onMount(() => {
+    void settleCaptures(captures);
     void isAndroid().then((a) => (camera = a));
     if (observation) {
       void api
@@ -226,9 +250,22 @@
           </li>
         {/each}
       </ul>
+      {#if offered}
+        <!-- A photo taken while the app was closed, for a form that is not this one: never added without an answer. -->
+        <div class="recovered" role="group" aria-label={t("recovered.title")}>
+          <img src={convertFileSrc(offered.photo.path)} alt="" />
+          <div class="grow">
+            <p>{t("recovered.ask", { date: formatDateTime(new Date(offered.photo.takenAt)) })}</p>
+            <div class="answers">
+              <button type="button" onclick={addRecovered} disabled={saving || !canAdd(photos, blocked)}>{t("recovered.add")}</button>
+              <button type="button" onclick={() => (declined = [...declined, offered.path])}>{t("recovered.no")}</button>
+            </div>
+          </div>
+        </div>
+      {/if}
       <div class="add-row">
         {#if camera}
-          <button type="button" onclick={() => add(capturePath)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
+          <button type="button" onclick={() => add(() => capturePath(formId))} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
         {/if}
         <button type="button" onclick={() => add(pickPath)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.gallery")}</button>
         {#if phase === "preparing"}<span class="muted" aria-live="polite">{t("photos.preparing")}</span>{/if}
@@ -269,6 +306,10 @@
   .x { position: absolute; top: -10px; right: -10px; width: 44px; height: 44px; min-height: 0; padding: 0; border: none; background: none; font-size: 0; }
   .x::before { content: "×"; position: absolute; top: 10px; right: 10px; width: 24px; height: 24px; line-height: 22px; font-size: 18px; text-align: center; border-radius: 12px; background: #b3261e; color: #fff; }
   .add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+  .recovered { display: flex; gap: 0.6rem; margin-top: 0.6rem; padding: 0.5rem; border: 1px solid #c5d3ea; border-radius: 8px; background: #eef3fb; }
+  .recovered img { width: 72px; height: 72px; flex: none; object-fit: cover; border-radius: 6px; }
+  .recovered p { margin: 0 0 0.4rem; font-size: 0.9rem; }
+  .answers { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .hint { margin: 0.4rem 0 0; color: #b3261e; font-size: 0.9rem; }
   .hint.muted { color: #666; }
   /* Phones: the sheet fills the screen so the keyboard leaves room for the description. */

@@ -8,7 +8,7 @@ const photo = (t: string, annotation: Annotation | null = null) => ({ token: t, 
 const ellipse: Annotation = { v: 1, shapes: [{ t: "ellipse", cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.1 }] };
 const draft = (over: Partial<SheetDraft> = {}): SheetDraft => ({
   v: 1, mode: "create", projectId: "p", planId: "pl", observationId: null, x: 0.25, y: 0.75,
-  fraction: "A", description: "crack", staged: [photo("t1")], removed: [], annotations: {}, savedAt: NOW - 1000, ...over,
+  fraction: "A", description: "crack", staged: [photo("t1")], removed: [], annotations: {}, formId: "f1", captures: [], savedAt: NOW - 1000, ...over,
 });
 
 test("a draft round-trips", () => {
@@ -22,6 +22,8 @@ test("annotations round-trip; a draft from before them parses with none; a bad o
   const { annotations: _a, ...older } = draft();
   const old = JSON.stringify({ ...older, staged: [{ token: "t1", path: "/data/tmp/t1.jpg", takenAt: "2026-10-08T09:00:00.000Z" }] });
   assert.deepEqual(parseDraft(old, NOW), draft());
+  const { formId: _f, captures: _c, ...before036 } = draft();
+  assert.deepEqual(parseDraft(JSON.stringify(before036), NOW), draft({ formId: "" }), "a draft without a form id has none that matches");
   const bad = JSON.stringify(draft({ staged: [photo("t1", { v: 1, shapes: [{ t: "ellipse", cx: 2, cy: 0, rx: 0.1, ry: 0.1 }] })], annotations: { ph1: { v: 9 } as never } }));
   assert.deepEqual(parseDraft(bad, NOW), draft({ annotations: {} }), "a staged photo loses the shapes; the stored photo's key is gone, so Save leaves it as stored");
   assert.equal(parseDraft(JSON.stringify({ ...draft(), annotations: [] }), NOW), null, "the wrong shape of field is no draft");
@@ -82,12 +84,11 @@ test("saver: flush writes now; clear cancels a pending write and is not overtake
   }
 });
 
-const deps = (over: Partial<RecoveryDeps> = {}): RecoveryDeps & { cleared: number; taken: number } => {
+const deps = (over: Partial<RecoveryDeps> = {}): RecoveryDeps & { cleared: number } => {
   const d = {
     cleared: 0,
-    taken: 0,
     loadRaw: async () => serializeDraft(draft()),
-    takeCapture: async () => { d.taken++; return null; },
+    captures: async () => [],
     stage: async (p: string) => photo(`staged-${p}`),
     existingTokens: async (t: string[]) => t,
     targetExists: async () => true,
@@ -98,50 +99,87 @@ const deps = (over: Partial<RecoveryDeps> = {}): RecoveryDeps & { cleared: numbe
   return d as never;
 };
 
-test("recovery: no draft stored is nothing to do, but the plugin's capture is still drained", async () => {
+const IMG = "/cache/captures/IMG_1.jpg";
+const taken = (form: string, path = IMG) => ({ path, form });
+
+test("recovery: no draft stored and no capture is nothing to do", async () => {
   const d = deps({ loadRaw: async () => null });
-  assert.equal(await recoverDraft(d), null);
-  assert.equal(d.taken, 1);
+  assert.deepEqual(await recoverDraft(d), { draft: null, waiting: [] });
   assert.equal(d.cleared, 0);
 });
 
-test("recovery: an unusable stored draft is cleared; so is one whose plan is gone", async () => {
-  const bad = deps({ loadRaw: async () => "{broken" });
-  assert.equal(await recoverDraft(bad), null);
-  assert.equal(bad.cleared, 1);
-  const gone = deps({ targetExists: async () => false });
-  assert.equal(await recoverDraft(gone), null);
-  assert.equal(gone.cleared, 1);
+test("recovery: an unusable stored draft is cleared; so is one whose plan is gone; their photo waits for the user", async () => {
+  for (const over of [{ loadRaw: async () => "{broken" }, { targetExists: async () => false }, { loadRaw: async () => serializeDraft(draft({ savedAt: NOW - MAX_AGE_MS - 1 })) }]) {
+    const d = deps({ ...over, captures: async () => [taken("f1")] });
+    assert.deepEqual(await recoverDraft(d), { draft: null, waiting: [taken("f1")] });
+    assert.equal(d.cleared, 1);
+  }
 });
 
-test("recovery: the photo taken behind the camera is added to the restored sheet", async () => {
-  const d = deps({ takeCapture: async () => "/cache/captures/IMG_1.jpg" });
-  const r = await recoverDraft(d);
-  assert.deepEqual(r?.staged.map((p) => p.token), ["t1", "staged-/cache/captures/IMG_1.jpg"]);
+test("recovery: the photo taken behind the camera is added to the form it was taken for", async () => {
+  const d = deps({ captures: async () => [taken("f1")] });
+  const { draft: r, waiting } = await recoverDraft(d);
+  assert.deepEqual(r?.staged.map((p) => p.token), ["t1", `staged-${IMG}`]);
+  assert.deepEqual(r?.captures, [IMG], "the restored sheet forgets it once it is stored");
+  assert.deepEqual(waiting, []);
   assert.equal(r?.description, "crack");
   assert.equal(r?.fraction, "A");
   assert.equal(d.cleared, 0, "the draft stays stored until the sheet closes");
+});
+
+test("recovery: a photo taken for another form is never added; the user is asked (D-036)", async () => {
+  for (const form of ["f0", ""]) {
+    const { draft: r, waiting } = await recoverDraft(deps({ captures: async () => [taken(form)] }));
+    assert.deepEqual(r?.staged.map((p) => p.token), ["t1"], "the open form is restored without it");
+    assert.deepEqual(waiting, [taken(form)]);
+  }
+  // Neither side has an id (a draft and a capture from before D-036): two unknowns are not a match.
+  const old = deps({ loadRaw: async () => serializeDraft(draft({ formId: "" })), captures: async () => [taken("")] });
+  assert.deepEqual((await recoverDraft(old)).waiting, [taken("")]);
+  // No form open at all.
+  assert.deepEqual(await recoverDraft(deps({ loadRaw: async () => "", captures: async () => [taken("f1")] })), { draft: null, waiting: [taken("f1")] });
+});
+
+test("recovery: two photos waiting, one of them for the open form", async () => {
+  const other = taken("f0", "/cache/captures/IMG_0.jpg");
+  const { draft: r, waiting } = await recoverDraft(deps({ captures: async () => [other, taken("f1")] }));
+  assert.deepEqual(r?.captures, [IMG]);
+  assert.deepEqual(waiting, [other]);
+});
+
+test("recovery: a photo already stored with the draft is not added a second time", async () => {
+  let staged = 0;
+  const { draft: r, waiting } = await recoverDraft(deps({
+    loadRaw: async () => serializeDraft(draft({ captures: [IMG] })), // closed between storing and forgetting it
+    captures: async () => [taken("f1")],
+    stage: async () => { staged++; return photo("again"); },
+  }));
+  assert.equal(staged, 0);
+  assert.deepEqual(r?.staged.map((p) => p.token), ["t1"]);
+  assert.deepEqual(r?.captures, [IMG], "still listed, so the sheet forgets it now");
+  assert.deepEqual(waiting, []);
 });
 
 test("recovery: staged photos whose file is gone are dropped; an unreadable capture is skipped", async () => {
   const d = deps({
     loadRaw: async () => serializeDraft(draft({ staged: [photo("t1"), photo("t2")] })),
     existingTokens: async (t) => t.filter((x) => x !== "t1"),
-    takeCapture: async () => "/cache/captures/bad.jpg",
+    captures: async () => [taken("f1")],
     stage: async () => { throw { code: "unreadable_image" }; },
   });
-  const r = await recoverDraft(d);
+  const { draft: r } = await recoverDraft(d);
   assert.deepEqual(r?.staged.map((p) => p.token), ["t2"]);
+  assert.deepEqual(r?.captures, [], "it stays pending in the plugin");
 });
 
 test("recovery: a failing plugin (desktop) does not block restoring the draft", async () => {
-  const r = await recoverDraft(deps({ takeCapture: async () => { throw new Error("unsupported"); } }));
+  const { draft: r } = await recoverDraft(deps({ captures: async () => { throw new Error("unsupported"); } }));
   assert.equal(r?.description, "crack");
 });
 
 test("recovery: an edit draft keeps its observation and removed photos", async () => {
   const e = draft({ mode: "edit", observationId: "o1", removed: ["ph1"], staged: [] });
-  const r = await recoverDraft(deps({ loadRaw: async () => serializeDraft(e) }));
+  const { draft: r } = await recoverDraft(deps({ loadRaw: async () => serializeDraft(e) }));
   assert.equal(r?.observationId, "o1");
   assert.deepEqual(r?.removed, ["ph1"]);
 });
@@ -224,9 +262,9 @@ test("restore: an edit draft reopens at once, without the visit question; a pin 
 
 test("recovery: a plugin that never answers cannot block startup; recovery is skipped, the draft stays stored", async () => {
   const warnings: string[] = [];
-  const d = deps({ takeCapture: () => new Promise<string | null>(() => {}), takeCaptureTimeoutMs: 20, warn: (m) => warnings.push(m) });
+  const d = deps({ captures: () => new Promise<never>(() => {}), capturesTimeoutMs: 20, warn: (m) => warnings.push(m) });
   const started = Date.now();
-  const r = await recoverDraft(d);
+  const { draft: r } = await recoverDraft(d);
   assert.equal(r, null, "no restore: the app starts normally");
   assert.ok(Date.now() - started < 1000, "and it did not wait for the plugin");
   assert.equal(warnings.length, 1, "the skip is logged");
@@ -236,9 +274,9 @@ test("recovery: a plugin that never answers cannot block startup; recovery is sk
 
 test("recovery: a plugin that answers within the timeout is used as before", async () => {
   const slow = deps({
-    takeCapture: () => new Promise((r) => setTimeout(() => r("/cache/captures/IMG_2.jpg"), 5)),
-    takeCaptureTimeoutMs: 500,
+    captures: () => new Promise((r) => setTimeout(() => r([taken("f1", "/cache/captures/IMG_2.jpg")]), 5)),
+    capturesTimeoutMs: 500,
   });
-  const r = await recoverDraft(slow);
+  const { draft: r } = await recoverDraft(slow);
   assert.deepEqual(r?.staged.map((p) => p.token), ["t1", "staged-/cache/captures/IMG_2.jpg"]);
 });

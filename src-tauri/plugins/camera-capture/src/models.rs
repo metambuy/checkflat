@@ -15,6 +15,21 @@ pub struct CaptureResponse {
 pub struct PendingCapture {
     /// Absolute path of the original in the app cache dir.
     pub path: String,
+    /// The form it was taken for, as given to `capture`; empty when not known.
+    #[serde(default)]
+    pub form: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureArgs {
+    pub form: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetArgs {
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

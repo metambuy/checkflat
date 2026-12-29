@@ -14,13 +14,17 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct CameraCapture<R: Runtime>(AppHandle<R>);
 
 impl<R: Runtime> CameraCapture<R> {
-    pub fn capture(&self) -> crate::Result<CaptureResponse> {
+    pub fn capture(&self, _form: String) -> crate::Result<CaptureResponse> {
         Err(crate::Error::Unsupported)
     }
 
     /// Nothing is ever lost behind a camera on desktop.
-    pub fn take_recovered_capture(&self) -> crate::Result<CaptureResponse> {
-        Ok(CaptureResponse::default())
+    pub fn pending_captures(&self) -> crate::Result<PendingCaptures> {
+        Ok(PendingCaptures::default())
+    }
+
+    pub fn forget_capture(&self, _path: String) -> crate::Result<()> {
+        Ok(())
     }
 
     pub fn pick_image(&self) -> crate::Result<PickResponse> {

@@ -52,6 +52,16 @@ class DisplayNameArgs {
 }
 
 @InvokeArg
+class CaptureArgs {
+    var form: String? = null
+}
+
+@InvokeArg
+class ForgetArgs {
+    var path: String? = null
+}
+
+@InvokeArg
 class PdfArgs {
     var path: String? = null
     var title: String? = null
@@ -126,6 +136,7 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("capture already in progress")
             return
         }
+        val form = invoke.parseArgs(CaptureArgs::class.java).form ?: ""
         purgeOldCache()
         val dir = File(activity.cacheDir, CAPTURES).apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -137,63 +148,71 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         pendingFile = file
         // Persist the target before the camera opens: if Android kills this process while the
-        // camera is in front, the photo still lands in this file and `takeRecoveredCapture` finds it.
-        prefs().edit().putString(PENDING_CAPTURE, file.absolutePath).commit()
+        // camera is in front, the photo still lands in this file and `pendingCaptures` finds it.
+        // The form it is taken for goes with it: the photo returns to that one only (D-036).
+        pending.add(file.absolutePath, form)
         captureStartedAt = SystemClock.elapsedRealtime()
         Log.i(TAG, "capture: launching file=${file.name} api=${Build.VERSION.SDK_INT}")
         try {
             startActivityForResult(invoke, intent, "onCaptureResult")
         } catch (e: ActivityNotFoundException) {
             pendingFile = null
-            prefs().edit().remove(PENDING_CAPTURE).commit()
+            pending.forget(file.absolutePath)
             Log.w(TAG, "capture: no camera app")
             invoke.reject("no camera app available", NO_CAMERA_APP)
         }
     }
 
-    private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Synchronous writes (`commit`): the process may be gone a moment after the camera opens. */
+    private val pending = PendingCaptures(object : PendingCaptures.Store {
+        private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        override fun all() = prefs().all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        override fun put(key: String, value: String) { prefs().edit().putString(key, value).commit() }
+        override fun remove(key: String) { prefs().edit().remove(key).commit() }
+    })
+
+    private fun isCapture(file: File): Boolean =
+        file.canonicalPath.startsWith(File(activity.cacheDir, CAPTURES).canonicalPath + File.separator)
 
     /**
-     * A photo taken while Android killed the app: Tauri drops the camera's result when the process
-     * was recreated (its callback died with it), but the file is on disk and its path was saved by
-     * `capture`. Resolves `{ path }` once (then forgets it), or nothing when there is none, the
-     * file is missing or empty, or a capture is live in this process (that one is not lost).
-     */
-    @Command
-    fun takeRecoveredCapture(invoke: Invoke) {
-        if (pendingFile != null) {
-            invoke.resolve(JSObject())
-            return
-        }
-        val saved = prefs().getString(PENDING_CAPTURE, null)
-        prefs().edit().remove(PENDING_CAPTURE).commit()
-        val file = saved?.let { File(it) }
-        val captures = File(activity.cacheDir, CAPTURES).canonicalPath + File.separator
-        if (file != null && file.isFile && file.length() > 0 && file.canonicalPath.startsWith(captures)) {
-            Log.i(TAG, "recovered a capture taken while the app was not running: ${file.name}")
-            invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
-        } else {
-            file?.delete()
-            invoke.resolve(JSObject())
-        }
-    }
-
-    /**
-     * The captures waiting to be recovered (`{ captures: [{ path }] }`), without taking them: the
-     * startup cleaning of the cache keeps these files whatever their age (D-036).
+     * The photos taken while the app was not running, or whose result was lost: Tauri drops the
+     * camera's result when the process was recreated, but the file is on disk and `capture` noted its
+     * path and form. Resolves `{ captures: [{ path, form }] }`, oldest first, and takes nothing: a photo
+     * is offered at every start until `forgetCapture`, and the startup cleaning of the cache keeps
+     * it whatever its age (D-036). Entries without a photo are left out (the camera was closed without
+     * one, or is still open), as is the capture that is live in this process.
      */
     @Command
     fun pendingCaptures(invoke: Invoke) {
         val captures = JSArray()
-        prefs().getString(PENDING_CAPTURE, null)?.let { captures.put(JSObject().apply { put("path", it) }) }
+        for (c in pending.all()) {
+            val file = File(c.path)
+            if (file == pendingFile || !file.isFile || file.length() == 0L || !isCapture(file)) continue
+            Log.i(TAG, "pending capture: ${file.name}")
+            captures.put(JSObject().apply {
+                put("path", c.path)
+                put("form", c.form)
+            })
+        }
         invoke.resolve(JSObject().apply { put("captures", captures) })
+    }
+
+    /** The page has the photo stored with an observation, or the user gave it up: its original goes. */
+    @Command
+    fun forgetCapture(invoke: Invoke) {
+        val file = invoke.parseArgs(ForgetArgs::class.java).path?.let { File(it) }
+        if (file != null && file != pendingFile && isCapture(file)) {
+            pending.forget(file.path)
+            file.delete()
+        }
+        invoke.resolve()
     }
 
     @ActivityCallback
     fun onCaptureResult(invoke: Invoke, result: ActivityResult) {
         val file = pendingFile
         pendingFile = null
-        prefs().edit().remove(PENDING_CAPTURE).commit()
+        file?.let { pending.forget(it.absolutePath) }
         val after = if (captureStartedAt > 0L) SystemClock.elapsedRealtime() - captureStartedAt else -1L
         captureStartedAt = 0L
         Log.i(TAG, "capture: result code=${result.resultCode} exists=${file?.exists()} bytes=${file?.length()} after $after ms")
@@ -452,10 +471,10 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
      */
     private fun purgeOldCache() {
         val cutoff = System.currentTimeMillis() - 24L * 3600 * 1000
-        val waiting = prefs().getString(PENDING_CAPTURE, null)
+        val waiting = pending.all().map { it.path }
         for (name in arrayOf(CAPTURES, PICKS)) {
             File(activity.cacheDir, name).listFiles()?.forEach { f ->
-                if (f.isFile && f.lastModified() < cutoff && f.absolutePath != waiting) f.delete()
+                if (f.isFile && f.lastModified() < cutoff && f.absolutePath !in waiting) f.delete()
             }
         }
     }
@@ -464,7 +483,6 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         const val TAG = "CheckflatPick"
         const val LOST_RESULT_GRACE_MS = 1500L
         const val PREFS = "camera-capture"
-        const val PENDING_CAPTURE = "pending_capture"
         const val PROVIDER_SUFFIX = "cameracapture"
         const val CAPTURES = "captures"
         const val PICKS = "picks"

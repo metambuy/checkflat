@@ -6,7 +6,7 @@ import { discardMessageKey, sheetIsDirty } from "./discard.ts";
 import type { SheetState } from "./draft.ts";
 import type { StagedPhoto } from "../api";
 
-const untouched: SheetState = { fraction: "", description: "", staged: [], removed: [], annotations: {} };
+const untouched: SheetState = { formId: "f1", captures: [], fraction: "", description: "", staged: [], removed: [], annotations: {} };
 const photo: StagedPhoto = { token: "t1", path: "/tmp/t1.jpg", takenAt: "2026-10-27T10:00:00.000Z", annotation: null };
 const shapes = { v: 1 as const, shapes: [{ t: "ellipse" as const, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.1 }] };
 
