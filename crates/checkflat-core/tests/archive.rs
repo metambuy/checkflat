@@ -538,7 +538,7 @@ fn the_same_id_with_another_content_is_refused() {
 
 // --- a failure or a kill after each step --------------------------------------------------------
 
-const STEPS: [Step; 5] = [Step::FilesPlaced, Step::OldRowsSaved, Step::BeforeCommit, Step::Committed, Step::OldFilesMoved];
+const STEPS: [Step; 6] = [Step::FilesPlaced, Step::OldRowsSaved, Step::BeforeCommit, Step::Committed, Step::HistoryWritten, Step::OldFilesMoved];
 
 /// A laptop with the first archive, changed there, and the phone's second archive.
 fn second_archive() -> (Site, Device, PathBuf) {
@@ -549,6 +549,7 @@ fn second_archive() -> (Site, Device, PathBuf) {
     laptop.create(&s.plan, "B", "feita aqui");
     report(&laptop, &s.pid, "20261221T100000000Z", None);
     s.phone.create(&s.plan, "C", "segunda visita");
+    report(&s.phone, &s.pid, "20261222T100000000Z", None);
     let (_, second) = s.phone.export(&s.pid);
     (s, laptop, second)
 }
@@ -575,7 +576,7 @@ fn a_failure_or_kill_while_replacing_leaves_the_old_project_or_the_new_one_whole
             let mut hook = stop_at(step, kill);
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| import_with(&laptop.conn, laptop.data(), &token, &Choice::Replace, &mut hook)));
             let what = format!("{step:?}, kill {kill}");
-            let committed = matches!(step, Step::Committed | Step::OldFilesMoved);
+            let committed = matches!(step, Step::Committed | Step::HistoryWritten | Step::OldFilesMoved);
             match &result {
                 Ok(r) => assert_eq!(r.is_ok(), committed, "{what}: a problem after the commit is not a failed import"),
                 Err(_) => assert!(kill, "{what}"),
@@ -588,10 +589,13 @@ fn a_failure_or_kill_while_replacing_leaves_the_old_project_or_the_new_one_whole
             if committed {
                 let mut want = covered(s.phone.rows(&s.pid));
                 let mut have = laptop.rows(&s.pid);
-                (want.reports, have.reports) = (vec![], vec![]); // written last
+                (want.reports, have.reports) = (vec![], vec![]); // below
                 // B was frozen here too (by the first import), so its number taken here is not reused.
                 want.fractions.iter_mut().find(|f| f.code == "B").unwrap().next_seq += 1;
                 assert_eq!(have, want, "{what}");
+                // Only a kill before the history is written leaves the phone's new report out of it.
+                let there = reports::get(laptop.data(), &s.pid, "20261222T100000000Z").unwrap().is_some();
+                assert_eq!(there, !(kill && step == Step::Committed), "{what}: the phone's new report");
             } else {
                 assert_eq!((laptop.rows(&s.pid), laptop.files()), old, "{what}: as before, after the sweep");
             }
@@ -601,7 +605,9 @@ fn a_failure_or_kill_while_replacing_leaves_the_old_project_or_the_new_one_whole
             }
             laptop.import(&second, Choice::Replace).unwrap();
             assert!(reports::get(laptop.data(), &s.pid, "20261221T100000000Z").unwrap().is_some(), "{what}: the laptop's report stays");
-            assert!(reports::get(laptop.data(), &s.pid, "20261210T100000000Z").unwrap().unwrap().pdf_elsewhere, "{what}");
+            for id in ["20261210T100000000Z", "20261222T100000000Z"] {
+                assert!(reports::get(laptop.data(), &s.pid, id).unwrap().unwrap().pdf_elsewhere, "{what}: {id} after importing again");
+            }
         }
     }
 }

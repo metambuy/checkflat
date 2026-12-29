@@ -3,14 +3,15 @@
 //! reads themselves enforce; every row passes the app's own rules ([`Rows::check`]); every plan and
 //! photo is inspected before it is placed. A refused archive changes nothing.
 //!
-//! The order of an import survives a kill at any point:
+//! The order of an import keeps the project whole at any point, also when the app is killed:
 //! 1. the files go in place, under names built from the ids (an identical file is kept, so its plan's
 //!    tiles stay valid; the same id with other content is refused);
 //! 2. when a project is replaced, its rows are saved in `projects/.trash/<id>-<stamp>/`;
 //! 3. one transaction removes the old project and inserts every row;
-//! 4. files no row names any more go to that trash entry, and the report history is written.
+//! 4. the report history is written, then files no row names any more go to that trash entry.
 //!
-//! Before the commit in 3 the old project is whole, and the startup sweep collects the extra files.
+//! Before the commit in 3 the old project is whole, and the startup sweep collects the extra files. A kill between 3 and 4 leaves the project whole, but without the reports
+//! of the other device in its history; importing the file again brings them.
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -68,6 +69,7 @@ pub enum Step {
     OldRowsSaved,
     BeforeCommit,
     Committed,
+    HistoryWritten,
     OldFilesMoved,
 }
 
@@ -532,16 +534,23 @@ impl Undo<'_> {
     }
 }
 
-/// Step 4: files that no row names any more go to the trash entry; the history gets the file's
-/// reports, and loses the entries of the other device that the file no longer has. Reports made here
-/// stay, with their PDFs.
+/// Step 4: the history gets the file's reports, whatever happens to the rest of this step; files that no
+/// row names any more go to the trash entry, and so do the history's entries of the other device that
+/// the file no longer has. Reports made here stay, with their PDFs.
 fn after_commit(conn: &Connection, data_dir: &Path, rows: &Rows, old: Option<&Rows>, trash: Option<&Path>, hook: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
     let pid = &rows.project.id;
+    // The commit reaches the disk before any file of the old project moves (WAL with
+    // `synchronous = NORMAL` syncs at a checkpoint, not at each commit).
+    let flushed = if old.is_some() { conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") } else { Ok(()) };
+    let flushed = flushed.map_err(CoreError::from).and_then(|()| hook(Step::Committed));
+    for r in &rows.reports {
+        if let Err(e) = reports::adopt(data_dir, pid, r) {
+            log::warn!("import of {pid}: report {} is not in the history: {e}", r.id);
+        }
+    }
+    hook(Step::HistoryWritten)?;
+    flushed?;
     if let (Some(old), Some(trash)) = (old, trash) {
-        // The commit reaches the disk before any file of the old project moves (WAL with
-        // `synchronous = NORMAL` syncs at a checkpoint, not at each commit).
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        hook(Step::Committed)?;
         let root = data_dir.canonicalize()?;
         let mut report = SweepReport::default();
         let refs = paths::referenced_files(conn, &mut report)?;
@@ -556,12 +565,6 @@ fn after_commit(conn: &Connection, data_dir: &Path, rows: &Rows, old: Option<&Ro
         for w in &report.warnings {
             log::warn!("import of {pid}: {w}");
         }
-    } else {
-        hook(Step::Committed)?;
     }
-    hook(Step::OldFilesMoved)?;
-    for r in &rows.reports {
-        reports::adopt(data_dir, pid, r)?;
-    }
-    Ok(())
+    hook(Step::OldFilesMoved)
 }
