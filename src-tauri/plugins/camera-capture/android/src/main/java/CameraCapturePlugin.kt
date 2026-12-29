@@ -29,6 +29,7 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
@@ -175,6 +176,17 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
             file?.delete()
             invoke.resolve(JSObject())
         }
+    }
+
+    /**
+     * The captures waiting to be recovered (`{ captures: [{ path }] }`), without taking them: the
+     * startup cleaning of the cache keeps these files whatever their age (D-036).
+     */
+    @Command
+    fun pendingCaptures(invoke: Invoke) {
+        val captures = JSArray()
+        prefs().getString(PENDING_CAPTURE, null)?.let { captures.put(JSObject().apply { put("path", it) }) }
+        invoke.resolve(JSObject().apply { put("captures", captures) })
     }
 
     @ActivityCallback
@@ -434,12 +446,16 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** Drops cache copies older than a day (the Rust side has long since staged them). */
+    /**
+     * Drops cache copies older than a day (the Rust side has long since staged them), as the app does
+     * at startup (`cache::purge_originals`), except a capture still waiting to be recovered.
+     */
     private fun purgeOldCache() {
         val cutoff = System.currentTimeMillis() - 24L * 3600 * 1000
+        val waiting = prefs().getString(PENDING_CAPTURE, null)
         for (name in arrayOf(CAPTURES, PICKS)) {
             File(activity.cacheDir, name).listFiles()?.forEach { f ->
-                if (f.isFile && f.lastModified() < cutoff && f != pendingFile) f.delete()
+                if (f.isFile && f.lastModified() < cutoff && f.absolutePath != waiting) f.delete()
             }
         }
     }

@@ -471,8 +471,10 @@ pub fn delete(data_dir: &Path, share_root: &Path, project_id: &str, report_id: &
 
 /// Removes files older than [`SHARE_COPY_MAX_AGE`] under `share_root`: in the project folders (the
 /// flat copies of Sprint 6a) and in their per-report folders, then the folders left empty. A file
-/// that cannot be removed (held open on Windows) is logged and stays. Never follows symlinks.
-pub(crate) fn purge_share_copies(share_root: &Path, now: SystemTime) {
+/// that cannot be removed (held open on Windows) is logged and stays. Never follows symlinks. Runs at
+/// startup (D-036) and before each new copy; an exported project is a share copy too, so one younger
+/// than a day stays (D-035).
+pub fn purge_share_copies(share_root: &Path, now: SystemTime) {
     let Ok(dirs) = std::fs::read_dir(share_root) else { return };
     for d in dirs.flatten() {
         let dir = d.path();

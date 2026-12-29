@@ -32,6 +32,11 @@ impl<R: Runtime> CameraCapture<R> {
         self.0.run_mobile_plugin("takeRecoveredCapture", ()).map_err(Into::into)
     }
 
+    /// The captures waiting to be recovered, left as they are (the startup cleaning must not remove them).
+    pub fn pending_captures(&self) -> crate::Result<PendingCaptures> {
+        self.0.run_mobile_plugin("pendingCaptures", ()).map_err(Into::into)
+    }
+
     /// Opens the system Photo Picker and blocks until the user picks an image or cancels.
     /// Must not be called on the main thread (use an async command).
     pub fn pick_image(&self) -> crate::Result<PickResponse> {
