@@ -38,10 +38,10 @@ pub(crate) fn absolute(dir: &std::path::Path, rel: &RelPath) -> String {
 }
 
 /// `source` is an absolute path (Android: the plugin's cache copy; Windows: the picked file) or a
-/// `content://` URI. `utc_offset_min` is the device's zone, minutes east of UTC, for EXIF times
-/// that state none.
+/// `content://` URI. `time_zone` is the device's zone (IANA name) for EXIF times that state none, and
+/// `utc_offset_min` its current offset, minutes east of UTC, for a name unknown here (as in `generate_report`).
 #[tauri::command]
-pub async fn stage_photo(app: AppHandle, source: String, utc_offset_min: i32) -> AppResult<StagedPhotoView> {
+pub async fn stage_photo(app: AppHandle, source: String, time_zone: String, utc_offset_min: i32) -> AppResult<StagedPhotoView> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     let file = app
@@ -49,7 +49,7 @@ pub async fn stage_photo(app: AppHandle, source: String, utc_offset_min: i32) ->
         .open(to_file_path(&source), opts)
         .map_err(|e| AppError::new("source_unreadable", e.to_string()))?;
     run_fs(app, move |dir| {
-        let s = photos::stage(dir, file, utc_offset_min)?;
+        let s = photos::stage(dir, file, &checkflat_core::clock::device_zone(&time_zone, utc_offset_min))?;
         let path = photos::staged_path(dir, &s.token)?.to_string_lossy().into_owned();
         Ok(StagedPhotoView { token: s.token, path, taken_at: s.taken_at })
     })

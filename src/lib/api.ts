@@ -338,9 +338,9 @@ export const api = {
   /** Edit mode: description, photos and the kept photos' annotations (fraction and ref are fixed). One to three photos must remain. */
   updateObservation: (id: string, description: string, photos: PhotoInput[], removePhotoIds: string[], annotations: PhotoAnnotation[]) =>
     invoke<Observation>("update_observation", { id, description, photos, removePhotoIds, annotations }),
-  /** `source`: absolute path (Android plugin cache copy, Windows picker) or content:// URI. `utcOffsetMin`: minutes east of UTC. */
-  stagePhoto: (source: string, utcOffsetMin: number) =>
-    invoke<Omit<StagedPhoto, "annotation">>("stage_photo", { source, utcOffsetMin }).then((p): StagedPhoto => ({ ...p, annotation: null })),
+  /** `source`: absolute path (Android plugin cache copy, Windows picker) or content:// URI. `timeZone` / `utcOffsetMin`: the device's, as in `generateReport`, for photos that state no zone. */
+  stagePhoto: (source: string, timeZone: string, utcOffsetMin: number) =>
+    invoke<Omit<StagedPhoto, "annotation">>("stage_photo", { source, timeZone, utcOffsetMin }).then((p): StagedPhoto => ({ ...p, annotation: null })),
   discardStagedPhoto: (token: string) => invoke<void>("discard_staged_photo", { token }),
   /** The subset of `tokens` whose staged file still exists. */
   existingStagedPhotos: (tokens: string[]) => invoke<string[]>("existing_staged_photos", { tokens }),

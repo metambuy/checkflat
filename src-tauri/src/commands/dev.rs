@@ -110,7 +110,7 @@ pub async fn dev_seed_observations(app: AppHandle, plan_id: String, count: u32, 
             let staged: Vec<PhotoInput> = (0..3)
                 .map(|j| {
                     let src = &bytes[((i * 3 + j) as usize) % bytes.len()];
-                    let s = photos::stage(dir, Cursor::new(unique_copy(src, i * 3 + j)?), 0)?;
+                    let s = photos::stage(dir, Cursor::new(unique_copy(src, i * 3 + j)?), &checkflat_core::clock::fixed_zone(0))?;
                     let annotation = annotate.then(|| seed_annotation(i * 3 + j));
                     Ok(PhotoInput { token: s.token, taken_at: times[j as usize].to_string(), annotation })
                 })

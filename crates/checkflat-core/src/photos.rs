@@ -14,9 +14,11 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use time::macros::format_description;
-use time::{PrimitiveDateTime, UtcOffset};
+use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 use crate::annotation::Annotation;
 use crate::paths::{photo_file, photo_thumb_file, staging_photo, TMP_DIR};
@@ -79,16 +81,16 @@ fn is_heif(bytes: &[u8]) -> bool {
         && matches!(&bytes[8..12], b"heic" | b"heix" | b"hevc" | b"hevx" | b"hevm" | b"hevs" | b"heim" | b"heis" | b"mif1" | b"mif2" | b"msf1")
 }
 
-/// Decode, apply EXIF orientation, downsize, re-encode. `utc_offset_min` (minutes east of UTC) is
-/// the zone assumed for an EXIF time that states none (EXIF `DateTimeOriginal` is local time).
-pub fn process(bytes: &[u8], utc_offset_min: i32) -> Result<Processed> {
+/// Decode, apply EXIF orientation, downsize, re-encode. `zone` is the device's, assumed for an EXIF
+/// time that states none ([`exif_taken_at`]).
+pub fn process(bytes: &[u8], zone: &TimeZone) -> Result<Processed> {
     if is_heif(bytes) {
         return Err(CoreError::UnsupportedImage);
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(unreadable)?;
     let mut decoder = reader.into_decoder().map_err(unreadable)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let taken_at = decoder.exif_metadata().ok().flatten().and_then(|c| exif_taken_at(&c, utc_offset_min));
+    let taken_at = decoder.exif_metadata().ok().flatten().and_then(|c| exif_taken_at(&c, zone));
     let mut img = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
     img.apply_orientation(orientation);
     if img.width().max(img.height()) > MAX_LONG_SIDE {
@@ -106,13 +108,13 @@ pub fn process(bytes: &[u8], utc_offset_min: i32) -> Result<Processed> {
 
 /// Read `source` (at most [`MAX_SOURCE_BYTES`]), process it and write `tmp/<token>.jpg`
 /// (temp file + fsync + rename). Nothing is left behind on error.
-pub fn stage(data_dir: &Path, source: impl Read, utc_offset_min: i32) -> Result<StagedPhoto> {
+pub fn stage(data_dir: &Path, source: impl Read, zone: &TimeZone) -> Result<StagedPhoto> {
     let mut bytes = Vec::new();
     source.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(unreadable("file is larger than 50 MB"));
     }
-    let processed = process(&bytes, utc_offset_min)?;
+    let processed = process(&bytes, zone)?;
     drop(bytes);
 
     std::fs::create_dir_all(data_dir.join(TMP_DIR))?;
@@ -162,8 +164,12 @@ pub fn discard_staged(data_dir: &Path, token: &str) -> Result<()> {
 
 /// UTC ISO capture time from a raw EXIF chunk (TIFF structure, optionally with the `Exif\0\0`
 /// prefix). `DateTimeOriginal`, else `DateTimeDigitized`, else `DateTime`; the zone is
-/// `OffsetTimeOriginal`/`OffsetTime` when present, else `utc_offset_min`.
-pub fn exif_taken_at(chunk: &[u8], utc_offset_min: i32) -> Option<String> {
+/// `OffsetTimeOriginal`/`OffsetTime` when present.
+///
+/// **A time without a zone** is read as the device's local time on that date (D-036): with the offset
+/// `zone` had then, not the one it has today, so a photo from the other side of a clock change is not
+/// an hour off. The report prints it with the same rules, so it shows the time the camera wrote.
+pub fn exif_taken_at(chunk: &[u8], zone: &TimeZone) -> Option<String> {
     let raw = chunk.strip_prefix(b"Exif\0\0").unwrap_or(chunk).to_vec();
     let exif = exif::Reader::new().read_raw(raw).ok()?;
     let ascii = |tag: Tag| -> Option<String> {
@@ -178,7 +184,7 @@ pub fn exif_taken_at(chunk: &[u8], utc_offset_min: i32) -> Option<String> {
     };
     let local = ascii(Tag::DateTimeOriginal).or_else(|| ascii(Tag::DateTimeDigitized)).or_else(|| ascii(Tag::DateTime))?;
     let offset = ascii(Tag::OffsetTimeOriginal).or_else(|| ascii(Tag::OffsetTime)).and_then(|s| parse_offset_secs(&s));
-    exif_local_to_iso(&local, offset.unwrap_or(utc_offset_min.saturating_mul(60)))
+    exif_local_to_iso(&local, offset, zone)
 }
 
 /// `+02:00` / `-03:30` → seconds east of UTC.
@@ -193,15 +199,21 @@ fn parse_offset_secs(s: &str) -> Option<i32> {
     (h <= 14 && m < 60).then_some(sign * (h * 3600 + m * 60))
 }
 
-/// EXIF local time `2026:10:05 14:03:09` at `offset_secs` east of UTC → UTC ISO string. Zero or
+/// EXIF local time `2026:10:05 14:03:09` → UTC ISO string: at `offset_secs` east of UTC when the file
+/// states it, else by the rules of `zone` on that date. In the hour that repeats when the clocks go back
+/// the first of the two is taken; a time in the hour skipped in spring moves on by that hour. Zero or
 /// pre-2000 dates (cameras without a clock write `0000:00:00 …`) are rejected.
-pub fn exif_local_to_iso(local: &str, offset_secs: i32) -> Option<String> {
+pub fn exif_local_to_iso(local: &str, offset_secs: Option<i32>, zone: &TimeZone) -> Option<String> {
     let t = PrimitiveDateTime::parse(local, format_description!("[year]:[month]:[day] [hour]:[minute]:[second]")).ok()?;
     if t.year() < 2000 {
         return None;
     }
-    let offset = UtcOffset::from_whole_seconds(offset_secs).ok()?;
-    Some(clock::format_iso(t.assume_offset(offset)))
+    if let Some(secs) = offset_secs {
+        return Some(clock::format_iso(t.assume_offset(UtcOffset::from_whole_seconds(secs).ok()?)));
+    }
+    let local = DateTime::new(t.year() as i16, u8::from(t.month()) as i8, t.day() as i8, t.hour() as i8, t.minute() as i8, t.second() as i8, 0).ok()?;
+    let at = zone.to_ambiguous_timestamp(local).compatible().ok()?;
+    Some(clock::format_iso(OffsetDateTime::from_unix_timestamp(at.as_second()).ok()?))
 }
 
 /// A small JPEG of a stored photo: long side at most [`THUMB_LONG_SIDE`] (never enlarged), the
@@ -276,10 +288,27 @@ mod tests {
 
     #[test]
     fn exif_time_to_utc() {
-        assert_eq!(exif_local_to_iso("2026:10:05 14:03:09", 2 * 3600).as_deref(), Some("2026-10-05T12:03:09.000Z"));
-        assert_eq!(exif_local_to_iso("2026:10:05 01:00:00", -3 * 3600).as_deref(), Some("2026-10-05T04:00:00.000Z"));
-        assert_eq!(exif_local_to_iso("0000:00:00 00:00:00", 0), None);
-        assert_eq!(exif_local_to_iso("garbage", 0), None);
+        let utc = clock::fixed_zone(0);
+        assert_eq!(exif_local_to_iso("2026:10:05 14:03:09", Some(2 * 3600), &utc).as_deref(), Some("2026-10-05T12:03:09.000Z"));
+        assert_eq!(exif_local_to_iso("2026:10:05 01:00:00", Some(-3 * 3600), &utc).as_deref(), Some("2026-10-05T04:00:00.000Z"));
+        assert_eq!(exif_local_to_iso("0000:00:00 00:00:00", None, &utc), None);
+        assert_eq!(exif_local_to_iso("garbage", None, &utc), None);
+    }
+
+    /// D-036: a time without a zone takes the offset the device's zone had on that date, whatever the
+    /// date of the import. Portugal: UTC+1 until 2026-10-25 01:00 UTC, UTC+0 until 2027-03-28.
+    #[test]
+    fn a_time_without_a_zone_uses_the_devices_rules_on_that_date() {
+        let lisbon = clock::device_zone("Europe/Lisbon", 0); // imported in winter
+        let at = |local: &str| exif_local_to_iso(local, None, &lisbon).unwrap();
+        assert_eq!(at("2026:10:20 11:00:00"), "2026-10-20T10:00:00.000Z", "summer time, one hour off before");
+        assert_eq!(at("2026:10:30 10:00:00"), "2026-10-30T10:00:00.000Z");
+        assert_eq!(at("2026:10:25 01:30:00"), "2026-10-25T00:30:00.000Z", "the repeated hour: the first one");
+        assert_eq!(at("2027:03:28 01:30:00"), "2027-03-28T01:30:00.000Z", "the skipped hour: 02:30 summer time");
+        // A zone in the file wins; an unknown zone name leaves the device's current offset.
+        assert_eq!(exif_local_to_iso("2026:10:20 11:00:00", Some(0), &lisbon).unwrap(), "2026-10-20T11:00:00.000Z");
+        let unknown = clock::device_zone("Mars/Olympus_Mons", 60);
+        assert_eq!(exif_local_to_iso("2026:10:30 10:00:00", None, &unknown).unwrap(), "2026-10-30T09:00:00.000Z");
     }
 
     #[test]

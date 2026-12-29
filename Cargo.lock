@@ -649,6 +649,7 @@ name = "checkflat-core"
 version = "0.1.0"
 dependencies = [
  "image",
+ "jiff",
  "kamadak-exif",
  "log",
  "lopdf 0.45.0",

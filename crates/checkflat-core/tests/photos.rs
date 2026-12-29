@@ -50,7 +50,7 @@ fn jpeg_with_exif(w: u32, h: u32, orientation: Option<u16>, original: Option<&st
 }
 
 fn stage(data: &Path, bytes: Vec<u8>, offset_min: i32) -> checkflat_core::Result<photos::StagedPhoto> {
-    photos::stage(data, Cursor::new(bytes), offset_min)
+    photos::stage(data, Cursor::new(bytes), &clock::fixed_zone(offset_min))
 }
 
 fn staged_image(data: &Path, token: &str) -> image::DynamicImage {
@@ -111,6 +111,10 @@ fn taken_at_comes_from_exif_in_utc() {
     // A zone stated in the file wins over the device's.
     let s = stage(dir.path(), jpeg_with_exif(32, 32, None, Some("2026:10:05 14:03:09"), Some("-03:00")), 120).unwrap();
     assert_eq!(s.taken_at, "2026-10-05T17:03:09.000Z");
+    // No zone in the file: the device's rules on the photo's date, not the offset of the import (D-036).
+    let lisbon = clock::device_zone("Europe/Lisbon", 0);
+    let s = photos::stage(dir.path(), Cursor::new(jpeg_with_exif(32, 32, None, Some("2026:10:20 11:00:00"), None)), &lisbon).unwrap();
+    assert_eq!(s.taken_at, "2026-10-20T10:00:00.000Z");
     // No EXIF, or an unusable date: the import time.
     for bytes in [common::jpeg(32, 32), jpeg_with_exif(32, 32, None, Some("0000:00:00 00:00:00"), None)] {
         let s = stage(dir.path(), bytes, 0).unwrap();

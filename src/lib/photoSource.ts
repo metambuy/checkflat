@@ -4,7 +4,7 @@
 // (null) and is not an error.
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, utcOffsetMin, type StagedPhoto } from "./api";
+import { api, deviceTimeZone, utcOffsetMin, type StagedPhoto } from "./api";
 import { devlog } from "./devlog";
 import { pluginError } from "./pluginError";
 import { isAndroid } from "./platform";
@@ -60,7 +60,7 @@ export const recoveredCapturePath = () => pathFrom("take_recovered_capture");
 export async function stagePath(path: string): Promise<StagedPhoto> {
   const t0 = performance.now();
   try {
-    const staged = await api.stagePhoto(path, utcOffsetMin());
+    const staged = await api.stagePhoto(path, deviceTimeZone(), utcOffsetMin());
     devlog(`stage: done in ${since(t0)} ms`);
     return staged;
   } catch (e) {
