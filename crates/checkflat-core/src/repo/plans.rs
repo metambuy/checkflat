@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 
 use crate::models::Plan;
-use crate::paths::{plan_dir, plan_file, staging_file, RelPath, PLANS_DIR, TMP_DIR};
+use crate::paths::{plan_dir, plan_file, staging_file, sync_dir, RelPath, PLANS_DIR, TMP_DIR};
 use crate::pdf::{self, PdfInfo};
 use crate::{clock, ids, CoreError, Result};
 
@@ -103,6 +103,7 @@ pub fn import(conn: &Connection, data_dir: &Path, project_id: &str, token: &str,
     let dest = rel.resolve(data_dir);
     std::fs::create_dir_all(dest.parent().expect("plans dir"))?;
     std::fs::rename(&staged, &dest)?;
+    sync_dir(dest.parent().expect("plans dir"));
 
     let inserted = insert_row(conn, &plan_id, project_id, &rel, &title, &info);
     if let Err(e) = inserted {

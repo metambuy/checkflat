@@ -539,8 +539,8 @@ impl Undo<'_> {
 /// the file no longer has. Reports made here stay, with their PDFs.
 fn after_commit(conn: &Connection, data_dir: &Path, rows: &Rows, old: Option<&Rows>, trash: Option<&Path>, hook: &mut dyn FnMut(Step) -> Result<()>) -> Result<()> {
     let pid = &rows.project.id;
-    // The commit reaches the disk before any file of the old project moves (WAL with
-    // `synchronous = NORMAL` syncs at a checkpoint, not at each commit).
+    // The commit reaches the disk before any file of the old project moves (`synchronous = FULL`
+    // syncs the WAL at each commit, D-036; the checkpoint also empties it).
     let flushed = if old.is_some() { conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") } else { Ok(()) };
     let flushed = flushed.map_err(CoreError::from).and_then(|()| hook(Step::Committed));
     for r in &rows.reports {

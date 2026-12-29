@@ -399,6 +399,18 @@ fn query_strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
+/// Makes the renames into `dir` survive a power cut, before the row that names the files is committed:
+/// syncing the database does not sync another file's directory entry (f2fs, Android's usual data
+/// partition). Unix only, since Windows has no such call; a failure is logged, the save goes on.
+pub(crate) fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        log::warn!("could not sync {}: {e}", dir.display());
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 fn is_symlink(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(true)
 }

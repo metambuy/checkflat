@@ -33,6 +33,19 @@ fn fresh_db_gets_all_v1_tables_and_pragmas() {
     assert!(!path.with_extension("db.bak-v0").exists(), "fresh db must not be backed up");
 }
 
+/// A power cut must not take the last save: under WAL only `synchronous = FULL` (2) syncs every commit,
+/// on a new database and on one that was already there (the pragma is per connection, D-036).
+#[test]
+fn every_commit_is_synced_to_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("checkflat.db");
+    for start in ["new", "existing"] {
+        let conn = db::open(&path).unwrap().conn;
+        let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(synchronous, 2, "{start} database");
+    }
+}
+
 #[test]
 fn reopening_is_idempotent_and_not_fresh() {
     let dir = tempfile::tempdir().unwrap();
