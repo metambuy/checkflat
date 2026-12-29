@@ -50,7 +50,7 @@ impl<R: Runtime> CameraCapture<R> {
         self.0.run_mobile_plugin("viewPdf", PdfArgs { path, title: None }).map_err(Into::into)
     }
 
-    /// Shares a report copy through the system share sheet (`no_app` as for [`Self::view_pdf`]).
+    /// Shares a report copy, or an exported project (`.zip`), through the system share sheet (`no_app` as for [`Self::view_pdf`]).
     pub fn share_pdf(&self, path: String, title: String) -> crate::Result<()> {
         self.0.run_mobile_plugin("sharePdf", PdfArgs { path, title: Some(title) }).map_err(Into::into)
     }

@@ -34,6 +34,7 @@ impl From<checkflat_core::CoreError> for AppError {
             C::PlanHasObservations { count } | C::FractionInUse { count } => out.count = Some(*count),
             C::PhotoLimit { max } | C::InvalidCode(K::TooLong { max }) | C::InvalidTemplate(T::TooLong { max }) => out.count = Some(*max as i64),
             C::InvalidTemplate(T::UnknownToken { token }) => out.detail = Some(token.clone()),
+            C::Archive(p) => out.detail = p.detail().map(str::to_string),
             _ => {}
         }
         out

@@ -1,5 +1,14 @@
 # Changelog
 
+## Sprint 8b: 2026-12-28 (projects from the phone to the computer, version 0.2.0; D-035)
+- **Exportar (Android).** The project screen can put the whole project in one `.zip` file, to save (Guardar) or share (Partilhar). **Exporting fixes the project's numbers,** as a report does, and the app says so before it starts. The card shows the file's name and size and how many photos could not be read.
+- **Importar projeto (computer).** The Projects screen reads that file, checks all of it and shows what it holds before anything changes. If the project is already on the computer: **Substituir** (asks again, with a warning when the computer has newer changes) or **Criar cópia**. Reports made on the computer stay. What Substituir replaces is kept for 7 days in the app's trash.
+- **Plans are prepared after an import,** with progress on the project screen; Gerar relatório waits for them.
+- **Reports made on the phone** appear in the computer's history as "PDF no outro dispositivo".
+- A write that finds the disk full now says that there is no free space.
+- **One direction:** work done on the computer on a project is lost if the project is replaced by a new export.
+- **No database migration.** Tests: Rust 267 (was 231), frontend 207 (was 201). Emulator checks B1 to B6 in D-035, with one known limit: if Android closes the app while the save dialog is open, the saved file is empty and has to be saved again. P30, upgrade from v0.1 and super review done (D-035). Windows is first tried in the preview.
+
 ## Sprint 8a: 2026-12-23 (memory question before a large report, codes missing from the fraction list, Windows release check; D-034)
 - **A question before a large report (Android).** When the report is estimated to need more memory than the phone may have, Gerar relatório asks first: "Relatório grande: 56 em aberto com 168 fotografias e 95 fechadas. Pode faltar memória neste telemóvel. Para o reduzir, deixe frações de fora e faça mais do que um relatório." [Cancelar] [Gerar mesmo assim]. It never blocks, and Cancelar fixes no numbers. The advice about fractions shows only when leaving one out would help. No question on the computer.
 - **Fix:** a fraction code that observations have but the project's list lacks (possible after an import) can be chosen for a report; it used to be refused as unknown.

@@ -55,6 +55,10 @@ pub struct ReportMeta {
     pub bytes: u64,
     /// UTC RFC 3339: when the report was generated; its cover date is this instant's local date.
     pub created_at: String,
+    /// The report was made on another device and came with an imported project ([`adopt`], D-035): its
+    /// PDF is there, not here. Added without a new `v`, like `visit`; written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pdf_elsewhere: bool,
 }
 
 /// The visit a report names on its cover: what the history shows ("Visita 2").
@@ -124,7 +128,7 @@ fn check_stamp(stamp: &str) -> Result<()> {
     }
 }
 
-fn is_stamp(stamp: &str) -> bool {
+pub(crate) fn is_stamp(stamp: &str) -> bool {
     !stamp.is_empty() && stamp.len() <= 40 && stamp.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -192,6 +196,13 @@ fn fractions_part(names: &[String]) -> String {
     format!("{first}{suffix}")
 }
 
+/// The project name as the start of a readable file name (also an exported project's, D-035).
+pub(crate) fn name_base(project_name: &str) -> String {
+    let collapsed = clean_part(project_name);
+    let trimmed = cut(&collapsed, NAME_MAX_BYTES).trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    if trimmed.is_empty() { NAME_FALLBACK.to_string() } else { trimmed.to_string() }
+}
+
 /// The name a recipient sees: `"<project name> - <fractions> - <date> - <LANG>.pdf"`, `date` as
 /// `yyyy-mm-dd`, `lang` the report's language code (`pt` → `PT`), so the EN and PT reports of one
 /// day differ (Martín's P30 check, D-028). `fractions` are the names [`fraction_names`] gives
@@ -200,9 +211,7 @@ fn fractions_part(names: &[String]) -> String {
 /// dots and hyphens at both ends (no hidden file, no trailing space from the cut). Accents are
 /// kept. An empty project name is [`NAME_FALLBACK`].
 pub fn display_name(project_name: &str, fractions: &[String], date: &str, lang: &str) -> String {
-    let collapsed = clean_part(project_name);
-    let trimmed = cut(&collapsed, NAME_MAX_BYTES).trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
-    let base = if trimmed.is_empty() { NAME_FALLBACK } else { trimmed };
+    let base = name_base(project_name);
     let fractions = fractions_part(fractions);
     let sep = if fractions.is_empty() { String::new() } else { format!(" - {fractions}") };
     format!("{base}{sep} - {date} - {}.pdf", lang.to_ascii_uppercase())
@@ -210,7 +219,7 @@ pub fn display_name(project_name: &str, fractions: &[String], date: &str, lang: 
 
 /// A readable name as [`display_name`] makes it; anything else in the metadata is not used as a
 /// file name.
-fn is_safe_name(name: &str) -> bool {
+pub(crate) fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && name.ends_with(".pdf")
@@ -233,7 +242,7 @@ fn stamp_in<'a>(project_id: &str, file: &'a str) -> Option<&'a str> {
 /// file is removed on failure (a failed removal is logged unless there was nothing to remove). So
 /// `dest` is always whole, and a rule about these writes (the Windows lock handling in D-029) is
 /// changed once.
-fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let written = std::fs::File::create(part).and_then(|mut f| {
         fill(&mut f)?;
         f.sync_all()?;
@@ -251,7 +260,7 @@ fn write_via_part(dest: &Path, part: &Path, fill: impl FnOnce(&mut std::fs::File
 }
 
 /// `<name>.part` next to `dest`.
-fn part_of(dest: &Path) -> Result<PathBuf> {
+pub(crate) fn part_of(dest: &Path) -> Result<PathBuf> {
     let Some(file_name) = dest.file_name() else { return Err(CoreError::Validation("path without a file name".into())) };
     let mut part_name = file_name.to_os_string();
     part_name.push(".part");
@@ -287,6 +296,7 @@ pub fn write_report(data_dir: &Path, project_id: &str, stamp: &str, pdf: &[u8], 
         pages: new.pages,
         bytes: pdf.len() as u64,
         created_at: new.created_at,
+        pdf_elsewhere: false,
     };
     let json = serde_json::to_vec_pretty(&meta).map_err(|e| CoreError::Validation(format!("report metadata: {e}")))?;
     let meta_path = meta_file(project_id, stamp).resolve(data_dir);
@@ -301,7 +311,7 @@ pub fn write_report(data_dir: &Path, project_id: &str, stamp: &str, pdf: &[u8], 
 
 /// One report's metadata if it is readable and matches its files: this version, its id the stamp
 /// of the file name, the PDF it names its own, a safe name, and the PDF there with the recorded
-/// size. Anything else reads as `None` (a read never fails).
+/// size (or known to be on another device). Anything else reads as `None` (a read never fails).
 fn read_meta(data_dir: &Path, project_id: &str, stamp: &str) -> Option<ReportMeta> {
     let raw = std::fs::read(meta_file(project_id, stamp).resolve(data_dir)).ok()?;
     let meta: ReportMeta = match serde_json::from_slice(&raw) {
@@ -314,6 +324,9 @@ fn read_meta(data_dir: &Path, project_id: &str, stamp: &str) -> Option<ReportMet
     if meta.v != META_VERSION || meta.id != stamp || !is_own_file(project_id, &meta.file) || stamp_in(project_id, &meta.file) != Some(stamp) || !is_safe_name(&meta.name) {
         log::warn!("report metadata {project_id}-{stamp} not usable: {meta:?}");
         return None;
+    }
+    if meta.pdf_elsewhere {
+        return Some(meta);
     }
     let pdf = data_dir.join(REPORTS_DIR).join(&meta.file);
     let ok = std::fs::symlink_metadata(&pdf).map(|m| m.file_type().is_file() && m.len() == meta.bytes).unwrap_or(false);
@@ -345,6 +358,40 @@ pub fn get(data_dir: &Path, project_id: &str, report_id: &str) -> Result<Option<
     Ok(read_meta(data_dir, project_id, report_id))
 }
 
+/// Adds a report made on another device to the project's history (an imported project, D-035): its
+/// metadata, with [`ReportMeta::pdf_elsewhere`]. A report already here stays as it is, so one made on
+/// this device keeps its PDF.
+pub(crate) fn adopt(data_dir: &Path, project_id: &str, r: &crate::archive::format::ReportRow) -> Result<()> {
+    check_id(project_id)?;
+    check_stamp(&r.id)?;
+    let dest = meta_file(project_id, &r.id).resolve(data_dir);
+    if is_real_file(&dest) {
+        return Ok(());
+    }
+    let meta = ReportMeta {
+        v: META_VERSION,
+        id: r.id.clone(),
+        file: format!("{project_id}-{}.pdf", r.id),
+        name: r.name.clone(),
+        lang: r.lang.clone(),
+        fractions: r.fractions.clone(),
+        visit: r.visit.clone(),
+        pages: r.pages,
+        bytes: r.bytes,
+        created_at: r.created_at.clone(),
+        pdf_elsewhere: true,
+    };
+    let json = serde_json::to_vec_pretty(&meta).map_err(|e| CoreError::Validation(format!("report metadata: {e}")))?;
+    std::fs::create_dir_all(data_dir.join(REPORTS_DIR))?;
+    write_via_part(&dest, &part_of(&dest)?, |f| f.write_all(&json))?;
+    Ok(())
+}
+
+/// [`get`] for a report whose PDF is on this device: `None` also when it is on another.
+fn get_with_pdf(data_dir: &Path, project_id: &str, report_id: &str) -> Result<Option<ReportMeta>> {
+    Ok(get(data_dir, project_id, report_id)?.filter(|m| !m.pdf_elsewhere))
+}
+
 /// Copies a report to `<share_root>/<project_id>/<stamp>/<readable name>` for another app to read,
 /// and returns the copy's path; `None` when there is no such report. A folder per report (D-029):
 /// **a copy already made for this report is reused**, never rewritten, and its age starts again, so
@@ -356,7 +403,7 @@ pub fn get(data_dir: &Path, project_id: &str, report_id: &str) -> Result<Option<
 /// held one stays until it is released). Each project has its own folder, so two projects with the
 /// same name on the same day never share a copy.
 pub fn share_copy(data_dir: &Path, project_id: &str, report_id: &str, share_root: &Path) -> Result<Option<PathBuf>> {
-    let Some(meta) = get(data_dir, project_id, report_id)? else { return Ok(None) };
+    let Some(meta) = get_with_pdf(data_dir, project_id, report_id)? else { return Ok(None) };
     purge_share_copies(share_root, SystemTime::now());
     let dir = share_root.join(project_id).join(&meta.id);
     let dest = dir.join(&meta.name);
@@ -377,7 +424,7 @@ pub fn share_copy(data_dir: &Path, project_id: &str, report_id: &str, share_root
 }
 
 /// Sets the file's modified time to now: a share copy's age counts from its last hand-off.
-fn touch(p: &Path) -> std::io::Result<()> {
+pub(crate) fn touch(p: &Path) -> std::io::Result<()> {
     std::fs::File::options().write(true).open(p)?.set_modified(SystemTime::now())
 }
 
@@ -387,7 +434,7 @@ fn touch(p: &Path) -> std::io::Result<()> {
 /// by a whole copy. On failure the part file is removed, for example when a PDF viewer holds `dest`
 /// open on Windows.
 pub fn save_copy(data_dir: &Path, project_id: &str, report_id: &str, dest: &Path) -> Result<Option<PathBuf>> {
-    let Some(meta) = get(data_dir, project_id, report_id)? else { return Ok(None) };
+    let Some(meta) = get_with_pdf(data_dir, project_id, report_id)? else { return Ok(None) };
     let part = part_of(dest).map_err(|_| CoreError::Validation("save path without a file name".into()))?;
     let source = data_dir.join(REPORTS_DIR).join(&meta.file);
     write_via_part(dest, &part, |f| std::io::copy(&mut std::fs::File::open(&source)?, f).map(|_| ()))?;
@@ -425,7 +472,7 @@ pub fn delete(data_dir: &Path, share_root: &Path, project_id: &str, report_id: &
 /// Removes files older than [`SHARE_COPY_MAX_AGE`] under `share_root`: in the project folders (the
 /// flat copies of Sprint 6a) and in their per-report folders, then the folders left empty. A file
 /// that cannot be removed (held open on Windows) is logged and stays. Never follows symlinks.
-fn purge_share_copies(share_root: &Path, now: SystemTime) {
+pub(crate) fn purge_share_copies(share_root: &Path, now: SystemTime) {
     let Ok(dirs) = std::fs::read_dir(share_root) else { return };
     for d in dirs.flatten() {
         let dir = d.path();
@@ -499,7 +546,7 @@ fn owner_of(name: &str) -> Option<&str> {
 /// What the sweep may do with a report's metadata file and the PDF it names (D-030, review of PR #11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MetaState {
-    /// Whole and matching its PDF: the report is in the history.
+    /// Whole and matching its PDF (or its PDF is on another device): the report is in the history.
     Valid,
     /// Readable, this version, its own PDF, but that PDF is missing or has another size: an
     /// interrupted generation or a torn write. Its files go to the quarantine.
@@ -547,6 +594,9 @@ fn meta_state(root: &Path, project_id: &str, stamp: &str, warnings: &mut Vec<Str
     };
     if meta.id != stamp || stamp_in(project_id, &meta.file) != Some(stamp) || !is_safe_name(&meta.name) {
         return keep("names another file or an unsafe name".into());
+    }
+    if meta.pdf_elsewhere {
+        return MetaState::Valid;
     }
     match pdf_len(&root.join(REPORTS_DIR).join(&meta.file)) {
         Ok(Some(len)) if len == meta.bytes => MetaState::Valid,
@@ -613,6 +663,7 @@ fn convert_legacy(root: &Path, project_id: &str, warnings: &mut Vec<String>) -> 
         pages: m.pages,
         bytes: m.bytes,
         created_at: m.created_at,
+        pdf_elsewhere: false,
     };
     // A real file there is this conversion's own, from a start killed before the removal below.
     let written = if is_real_file(&dest) {
@@ -1432,11 +1483,11 @@ mod tests {
             std::fs::write(r.join(name), b"x").unwrap();
         }
         // The metadata without its PDF must be readable to be judged an orphan.
-        let lost = ReportMeta { v: 2, id: "20261012T140000000Z".into(), file: format!("{p}-20261012T140000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 4, created_at: "x".into() };
+        let lost = ReportMeta { v: 2, id: "20261012T140000000Z".into(), file: format!("{p}-20261012T140000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 4, created_at: "x".into(), pdf_elsewhere: false };
         std::fs::write(r.join(&leftovers[3]), serde_json::to_vec(&lost).unwrap()).unwrap();
         // Metadata whose PDF has another size is a leftover too (a torn write).
         std::fs::write(r.join(format!("{p}-20261012T150000000Z.pdf")), b"%PDF").unwrap();
-        let torn = ReportMeta { v: 2, id: "20261012T150000000Z".into(), file: format!("{p}-20261012T150000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 99, created_at: "x".into() };
+        let torn = ReportMeta { v: 2, id: "20261012T150000000Z".into(), file: format!("{p}-20261012T150000000Z.pdf"), name: "x.pdf".into(), lang: "pt".into(), fractions: None, visit: None, pages: 1, bytes: 99, created_at: "x".into(), pdf_elsewhere: false };
         std::fs::write(r.join(format!("{p}-20261012T150000000Z.json")), serde_json::to_vec(&torn).unwrap()).unwrap();
         std::fs::write(r.join(format!("{p}-notes.txt")), b"not a report").unwrap();
 
@@ -1516,5 +1567,38 @@ mod tests {
         // Readable again: the report is back in the history, nothing was lost.
         let shown: Vec<String> = list(&root, &p).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(shown, [stamps[5].clone(), stamps[0].clone()]);
+    }
+
+    /// A report that came with an imported project (D-035): in the history and kept by the sweep
+    /// without a PDF, never handed out, deleted like any other.
+    #[test]
+    fn a_report_from_another_device_is_listed_without_its_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, share) = (dir.path(), dir.path().join("cache"));
+        let p = ids::new_id();
+        let (_, mine) = write_report(data, &p, S1, b"%PDF-1", new_report("Obra - 1.pdf")).unwrap();
+        let row = |id: &str| {
+            let mut r = crate::archive::format::ReportRow::from(mine.clone());
+            r.id = id.into();
+            r
+        };
+        adopt(data, &p, &row(S1)).unwrap();
+        adopt(data, &p, &row(S2)).unwrap();
+        let seen: Vec<_> = list(data, &p).unwrap().into_iter().map(|m| (m.id, m.pdf_elsewhere)).collect();
+        assert_eq!(seen, [(S2.to_string(), true), (S1.to_string(), false)], "the one made here keeps its PDF");
+
+        let live = HashSet::from([p.clone()]);
+        let root = data.canonicalize().unwrap();
+        assert_eq!(sweep(&root, &live), SweepReport::default());
+        assert_eq!(list(data, &p).unwrap().len(), 2);
+
+        assert_eq!(share_copy(data, &p, S2, &share).unwrap(), None);
+        assert_eq!(save_copy(data, &p, S2, &data.join("x.pdf")).unwrap(), None);
+        assert!(!data.join("x.pdf").exists());
+        delete(data, &share, &p, S2).unwrap();
+        assert_eq!(list(data, &p).unwrap(), [mine]);
+        // Metadata written before the field existed, and by this version for its own reports, has none.
+        let raw = std::fs::read_to_string(data.join(format!("reports/{p}-{S1}.json"))).unwrap();
+        assert!(!raw.contains("pdfElsewhere"));
     }
 }

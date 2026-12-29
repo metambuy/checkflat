@@ -19,8 +19,29 @@ const TEMPLATE_PLAIN = new Set([
   "template_frac_required",
 ]);
 
+/** Archive problems (export and import of a project, D-035); some name a fraction or a plan. */
+const ARCHIVE = new Set([
+  "archive_unreadable",
+  "archive_too_new",
+  "archive_unknown_version",
+  "archive_too_large",
+  "archive_unexpected_entry",
+  "archive_rows",
+  "archive_links",
+  "archive_code",
+  "archive_numbers",
+  "archive_bad_file",
+  "archive_conflict",
+  "archive_plan_missing",
+  "archive_not_exportable",
+  "archive_gone",
+  // The disk is full: any write, not only an archive's.
+  "no_space",
+]);
+
 export function errorText(e: AppError, t: Translate): string {
   if (TEMPLATE_PLAIN.has(e.code)) return t(`error.${e.code}`);
+  if (ARCHIVE.has(e.code)) return t(`error.${e.code}`, { detail: e.detail ?? "" });
   switch (e.code) {
     case "multi_page": return t("import.multi_page", { pages: e.pages ?? "?" });
     case "unreadable_pdf": return t("import.unreadable_pdf");

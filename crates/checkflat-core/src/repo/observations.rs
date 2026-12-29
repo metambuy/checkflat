@@ -30,7 +30,7 @@ fn check_photo_count(count: usize) -> Result<()> {
     }
 }
 
-fn check_pos(x: f64, y: f64) -> Result<()> {
+pub(crate) fn check_pos(x: f64, y: f64) -> Result<()> {
     let ok = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
     if ok(x) && ok(y) {
         Ok(())

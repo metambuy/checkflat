@@ -18,7 +18,7 @@
   import { canGenerate, hasChoice, selectedClosed, selectedCount, selectionArg, sync, toggle } from "./selection";
   import ReportHistory from "./ReportHistory.svelte";
 
-  let { projectId, onerror }: { projectId: string; onerror: (e: AppError) => void } = $props();
+  let { projectId, waiting = false, onerror }: { projectId: string; /** The plans are still being prepared (D-035): Generate waits for them. */ waiting?: boolean; onerror: (e: AppError) => void } = $props();
 
   let reportLang = $state<Lang>(lang());
   let generating = $state(false);
@@ -152,8 +152,9 @@
         <option value="pt">{t("lang.pt")}</option>
       </select>
     </label>
-    <button class="primary" onclick={askGenerate} disabled={generating || checking || !canGenerate(summary, selected)}>{t("report.generate")}</button>
+    <button class="primary" onclick={askGenerate} disabled={generating || checking || waiting || !canGenerate(summary, selected)}>{t("report.generate")}</button>
   </div>
+  {#if waiting}<p class="muted">{t("report.waiting_plans")}</p>{/if}
   {#if generating}
     <div class="progress" aria-live="polite">
       <progress aria-label={t("report.generating")}></progress>

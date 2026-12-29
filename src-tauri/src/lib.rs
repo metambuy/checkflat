@@ -119,6 +119,12 @@ macro_rules! handler {
             commands::report::save_report_copy,
             commands::report::report_running,
             commands::report::report_estimate,
+            commands::archive::export_project,
+            commands::archive::share_export,
+            commands::archive::save_export,
+            commands::archive::pick_project_archive,
+            commands::archive::import_project,
+            commands::archive::discard_project_archive,
             $($extra),*
         ]
     };

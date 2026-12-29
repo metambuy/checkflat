@@ -573,3 +573,54 @@ fn closed_entries_stay_whole_on_a_page_two_to_a_page() {
     assert!(per_page.values().any(|&n| n >= 2), "short entries share a page: {per_page:?}");
     assert!(per_page.values().all(|&n| n <= 3), "{per_page:?}");
 }
+
+/// Sprint 8b (D-035): the project exported on the phone and imported on the laptop gives the same
+/// report, once the laptop has the plan's tiles: open, closed and reopened, refs, visits, captions.
+#[test]
+fn the_report_is_the_same_after_an_export_and_an_import() {
+    use checkflat_core::archive::{export, import};
+    let (phone, laptop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let w = world(phone.path());
+    observations::reopen(&w.conn, &w.ids["a1"]).unwrap();
+    common::pyramid(&w.conn, phone.path(), &w.plan, &[1024, 2048]);
+    let share = phone.path().join("cache/reports");
+    let e = export::export(&w.conn, phone.path(), &w.pid, &share, "2026-12-28", "0.2.0").unwrap();
+
+    let conn = common::open(laptop.path());
+    let file = std::fs::File::open(export::exported(&share, &w.pid, &e.id).unwrap()).unwrap();
+    let token = import::stage(laptop.path(), file).unwrap();
+    import::import(&conn, laptop.path(), &token, &import::Choice::New).unwrap();
+    common::pyramid(&conn, laptop.path(), &w.plan, &[1024, 2048]);
+
+    let report = |conn: &Connection, data: &Path, selection: Option<&[String]>| {
+        let mut source = collect(conn, data, &w.pid, Lang::Pt, "UTC", 0, selection).unwrap();
+        source.created_at = "2026-12-28T10:00:00.000Z".into();
+        text_of(&render(&prepare(data, source).unwrap()).unwrap().pdf)
+    };
+    let (there, here) = (report(&w.conn, phone.path(), None), report(&conn, laptop.path(), None));
+    assert_eq!(there, here);
+    let all = here.join("\n");
+    assert!(all.contains("Reaberta · fechada na Visita 2 · 10.12.2026") && all.contains("Observações fechadas") && all.contains("a4: porta com folga"), "{all}");
+    let b = [String::from("B")];
+    assert_eq!(report(&w.conn, phone.path(), Some(&b)), report(&conn, laptop.path(), Some(&b)), "one fraction");
+}
+
+/// A made-up project exported by the 0.2.0 APK on the emulator (`checkflat-core/tests/archive.rs`),
+/// reported on this system: on the Windows job, an Android archive in a Windows report.
+#[test]
+fn an_archive_from_the_android_app_gives_a_report() {
+    use checkflat_core::archive::import;
+    let laptop = tempfile::tempdir().unwrap();
+    let conn = common::open(laptop.path());
+    let file: &[u8] = include_bytes!("../../checkflat-core/tests/fixtures/android-0.2.0.zip");
+    let token = import::stage(laptop.path(), file).unwrap();
+    let pid = import::import(&conn, laptop.path(), &token, &import::Choice::New).unwrap();
+    for plan in checkflat_core::repo::plans::list_for_project(&conn, &pid).unwrap() {
+        common::pyramid(&conn, laptop.path(), &plan, &[1024, 2048]);
+    }
+    let source = collect(&conn, laptop.path(), &pid, Lang::Pt, "Europe/Lisbon", 0, None).unwrap();
+    let all = text_of(&render(&prepare(laptop.path(), source).unwrap()).unwrap().pdf).join("\n");
+    for text in ["Edifício Exemplo", "EX-Ático-04", "Rodapé solto", "EX-Loja-02", "Observações fechadas", "EX-R/C-01", "Humidade na parede"] {
+        assert!(all.contains(text), "{text:?} in {all}");
+    }
+}

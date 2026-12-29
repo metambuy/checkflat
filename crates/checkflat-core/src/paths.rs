@@ -128,6 +128,11 @@ pub fn staging_photo(token: &str) -> RelPath {
     RelPath::new(&format!("{TMP_DIR}/{token}.jpg")).expect("valid")
 }
 
+/// A project archive being imported (Sprint 8b): a private copy, so what was checked is what is imported.
+pub fn staging_archive(token: &str) -> RelPath {
+    RelPath::new(&format!("{TMP_DIR}/{token}.zip")).expect("valid")
+}
+
 pub fn photo_file(project_id: &str, photo_id: &str) -> RelPath {
     RelPath::new(&format!("{PROJECTS_DIR}/{project_id}/{PHOTOS_DIR}/{photo_id}.jpg")).expect("valid")
 }
@@ -201,25 +206,7 @@ pub fn sweep_orphans(conn: &Connection, data_dir: &Path, freshly_created: bool) 
         }
     };
     let live: HashSet<String> = query_strings(conn, "SELECT id FROM project")?.into_iter().collect();
-    // Per-plan cache dirs `plans/<plan_id>/` are kept while the plan row exists.
-    let live_plan_dirs: HashSet<String> = query_strings(conn, "SELECT project_id || '/' || id FROM plan")?
-        .into_iter()
-        .filter_map(|s| {
-            let (project, plan) = s.split_once('/')?;
-            RelPath::new(&format!("{PROJECTS_DIR}/{project}/{PLANS_DIR}/{plan}")).ok().map(|p| p.key())
-        })
-        .collect();
-    let mut referenced: HashSet<String> = HashSet::new();
-    for sql in ["SELECT file_path FROM plan", "SELECT file_path FROM photo"] {
-        for s in query_strings(conn, sql)? {
-            match RelPath::new(&s) {
-                Ok(p) => {
-                    referenced.insert(p.key());
-                }
-                Err(e) => report.warnings.push(format!("unparseable path in db ignored: {e}")),
-            }
-        }
-    }
+    let refs = referenced_files(conn, &mut report)?;
 
     let projects_root = root.join(PROJECTS_DIR);
     let trash_root = projects_root.join(TRASH_DIR);
@@ -248,54 +235,7 @@ pub fn sweep_orphans(conn: &Connection, data_dir: &Path, freshly_created: bool) 
                 continue;
             }
             // Live project: unreferenced files in plans/ and photos/.
-            let mut candidates: Vec<(PathBuf, String)> = Vec::new();
-            for sub in [PLANS_DIR, PHOTOS_DIR] {
-                if let Ok(files) = std::fs::read_dir(path.join(sub)) {
-                    for f in files.flatten() {
-                        let fname = f.file_name().to_string_lossy().into_owned();
-                        let rel = format!("{rel_project}/{sub}/{fname}");
-                        // Plan cache dirs: only UUID-named real dirs are considered; kept while
-                        // the plan exists, quarantined otherwise. Other dirs are left alone.
-                        if sub == PLANS_DIR && is_real_dir(&f.path()) {
-                            let Ok(key) = RelPath::new(&rel).map(|p| p.key()) else { continue };
-                            if ids::is_id(&fname) && !live_plan_dirs.contains(&key) && contained(&f.path(), &root) {
-                                let dest = trash_root.join(format!("{name}-{stamp}")).join(sub).join(&fname);
-                                quarantine(&f.path(), &dest, &rel, &mut report);
-                            }
-                            continue;
-                        }
-                        candidates.push((f.path(), rel));
-                    }
-                }
-            }
-            for (file, rel) in candidates {
-                if !is_real_file(&file) || !contained(&file, &root) {
-                    report.warnings.push(format!("skipped {rel}: symlink or outside data dir"));
-                    continue;
-                }
-                let key = match RelPath::new(&rel) {
-                    Ok(p) => p.key(),
-                    Err(_) => {
-                        report.warnings.push(format!("skipped {rel}: invalid name"));
-                        continue;
-                    }
-                };
-                if referenced.contains(&key) {
-                    continue;
-                }
-                // A thumbnail is a derived file: it stays while its photo is referenced. A photo
-                // that no row references takes its thumbnail with it, and so does a leftover
-                // `….tmp` of a kill in the middle of writing one (it names no photo).
-                if let Some(owner) = thumb_owner(&rel) {
-                    if RelPath::new(&owner).map(|o| referenced.contains(&o.key())).unwrap_or(false) {
-                        continue;
-                    }
-                }
-                let dest = trash_root
-                    .join(format!("{name}-{stamp}"))
-                    .join(rel.trim_start_matches(&format!("{rel_project}/")));
-                quarantine(&file, &dest, &rel, &mut report);
-            }
+            quarantine_unreferenced(&root, &name, &refs, &trash_root.join(format!("{name}-{stamp}")), &mut report);
         }
     }
 
@@ -323,6 +263,88 @@ pub fn sweep_orphans(conn: &Connection, data_dir: &Path, freshly_created: bool) 
         report.warnings.len()
     );
     Ok(report)
+}
+
+/// What the database's rows point at, as [`RelPath::key`]s.
+pub(crate) struct Referenced {
+    /// `plan.file_path` and `photo.file_path`.
+    files: HashSet<String>,
+    /// Per-plan cache dirs `plans/<plan_id>/`: kept while the plan row exists.
+    plan_dirs: HashSet<String>,
+}
+
+pub(crate) fn referenced_files(conn: &Connection, report: &mut SweepReport) -> Result<Referenced> {
+    let plan_dirs: HashSet<String> = query_strings(conn, "SELECT project_id || '/' || id FROM plan")?
+        .into_iter()
+        .filter_map(|s| {
+            let (project, plan) = s.split_once('/')?;
+            RelPath::new(&format!("{PROJECTS_DIR}/{project}/{PLANS_DIR}/{plan}")).ok().map(|p| p.key())
+        })
+        .collect();
+    let mut files: HashSet<String> = HashSet::new();
+    for sql in ["SELECT file_path FROM plan", "SELECT file_path FROM photo"] {
+        for s in query_strings(conn, sql)? {
+            match RelPath::new(&s) {
+                Ok(p) => {
+                    files.insert(p.key());
+                }
+                Err(e) => report.warnings.push(format!("unparseable path in db ignored: {e}")),
+            }
+        }
+    }
+    Ok(Referenced { files, plan_dirs })
+}
+
+/// Moves the files of a live project's `plans/` and `photos/` that no row references into the
+/// quarantine entry `entry` (the startup sweep's rule (b); an import that replaces a project uses it
+/// too, D-035). `root` is the canonical data dir and `project_id` a UUID.
+pub(crate) fn quarantine_unreferenced(root: &Path, project_id: &str, refs: &Referenced, entry: &Path, report: &mut SweepReport) {
+    let rel_project = format!("{PROJECTS_DIR}/{project_id}");
+    let path = root.join(PROJECTS_DIR).join(project_id);
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+    for sub in [PLANS_DIR, PHOTOS_DIR] {
+        if let Ok(files) = std::fs::read_dir(path.join(sub)) {
+            for f in files.flatten() {
+                let fname = f.file_name().to_string_lossy().into_owned();
+                let rel = format!("{rel_project}/{sub}/{fname}");
+                // Plan cache dirs: only UUID-named real dirs are considered; kept while
+                // the plan exists, quarantined otherwise. Other dirs are left alone.
+                if sub == PLANS_DIR && is_real_dir(&f.path()) {
+                    let Ok(key) = RelPath::new(&rel).map(|p| p.key()) else { continue };
+                    if ids::is_id(&fname) && !refs.plan_dirs.contains(&key) && contained(&f.path(), root) {
+                        quarantine(&f.path(), &entry.join(sub).join(&fname), &rel, report);
+                    }
+                    continue;
+                }
+                candidates.push((f.path(), rel));
+            }
+        }
+    }
+    for (file, rel) in candidates {
+        if !is_real_file(&file) || !contained(&file, root) {
+            report.warnings.push(format!("skipped {rel}: symlink or outside data dir"));
+            continue;
+        }
+        let key = match RelPath::new(&rel) {
+            Ok(p) => p.key(),
+            Err(_) => {
+                report.warnings.push(format!("skipped {rel}: invalid name"));
+                continue;
+            }
+        };
+        if refs.files.contains(&key) {
+            continue;
+        }
+        // A thumbnail is a derived file: it stays while its photo is referenced. A photo
+        // that no row references takes its thumbnail with it, and so does a leftover
+        // `….tmp` of a kill in the middle of writing one (it names no photo).
+        if let Some(owner) = thumb_owner(&rel) {
+            if RelPath::new(&owner).map(|o| refs.files.contains(&o.key())).unwrap_or(false) {
+                continue;
+            }
+        }
+        quarantine(&file, &entry.join(rel.trim_start_matches(&format!("{rel_project}/"))), &rel, report);
+    }
 }
 
 /// Stamp of a quarantine entry name `<uuid>-<stamp>`, if well-formed.

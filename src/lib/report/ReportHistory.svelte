@@ -2,7 +2,8 @@
   // The report history of a project (D-030): every report until the user deletes it — date,
   // fractions, language, pages, size — with Open and Share on Android, Open and "Save a copy…" on
   // desktop (Sprint 6b, D-029), and Delete after a confirmation. The card owns its own buttons: each
-  // row's actions are inside the row, the row inside the card.
+  // row's actions are inside the row, the row inside the card. A report made on another device came
+  // with an imported project without its PDF (D-035): its row says so and has only Delete.
   import { onMount } from "svelte";
   import { api, asAppError, type AppError, type ReportInfo } from "../api";
   import { lang, t } from "../i18n.svelte";
@@ -90,11 +91,15 @@
           <p class="meta">{describe(r)}</p>
           {#if android !== null}
             <div class="row acts">
-              <button onclick={() => hand(r, "open")} disabled={busy || handing}>{t("report.open")}</button>
-              {#if android}
-                <button onclick={() => hand(r, "share")} disabled={busy || handing}>{t("report.share")}</button>
+              {#if r.pdfElsewhere}
+                <span class="muted grow">{t("report.pdf_elsewhere")}</span>
               {:else}
-                <button onclick={() => hand(r, "save")} disabled={busy || handing}>{t("report.save_copy")}</button>
+                <button onclick={() => hand(r, "open")} disabled={busy || handing}>{t("report.open")}</button>
+                {#if android}
+                  <button onclick={() => hand(r, "share")} disabled={busy || handing}>{t("report.share")}</button>
+                {:else}
+                  <button onclick={() => hand(r, "save")} disabled={busy || handing}>{t("report.save_copy")}</button>
+                {/if}
               {/if}
               <button class="danger" onclick={() => (toDelete = r)} disabled={handing} aria-label={t("report.delete_label", { name: r.name })}>{t("common.delete")}</button>
             </div>
@@ -108,7 +113,7 @@
 
 <ConfirmDialog
   open={toDelete !== null}
-  message={t("report.delete_confirm")}
+  message={t(toDelete?.pdfElsewhere ? "report.delete_elsewhere_confirm" : "report.delete_confirm")}
   confirmLabel={t("common.delete")}
   danger
   onconfirm={remove}

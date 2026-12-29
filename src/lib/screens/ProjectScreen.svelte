@@ -7,6 +7,9 @@
   import { addressSaver, type SaveStatus } from "../addressSaver";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ErrorBanner from "../components/ErrorBanner.svelte";
+  import { isAndroid } from "../platform";
+  import ExportCard from "../archive/ExportCard.svelte";
+  import PreparePlans from "../archive/PreparePlans.svelte";
   import ReportCard from "../report/ReportCard.svelte";
   import VisitCard from "../visit/VisitCard.svelte";
   import FractionsCard from "./FractionsCard.svelte";
@@ -24,6 +27,9 @@
   let renamingPlan = $state<Plan | null>(null);
   let planTitle = $state("");
   let planToDelete = $state<Plan | null>(null);
+  /** Null until known: Android exports the project, the computer prepares the plans of an imported one (D-035). */
+  let android = $state<boolean | null>(null);
+  let plansReady = $state(false);
 
   async function refresh() {
     try {
@@ -34,7 +40,12 @@
       error = asAppError(e);
     }
   }
-  onMount(refresh);
+  let loaded = $state(false);
+  onMount(async () => {
+    android = await isAndroid(); // before the cards show, so Generate never appears ready too early
+    await refresh();
+    loaded = true;
+  });
 
   async function saveName() {
     try { await api.renameProject(id, nameValue); editingName = false; await refresh(); } catch (e) { error = asAppError(e); }
@@ -100,7 +111,11 @@
 
     <FractionsCard projectId={id} onerror={(e) => (error = e)} />
 
-    <ReportCard projectId={id} onerror={(e) => (error = e)} />
+    {#if loaded && android === false}<PreparePlans {plans} ondone={() => (plansReady = true)} />{/if}
+
+    <ReportCard projectId={id} waiting={android === false && !plansReady} onerror={(e) => (error = e)} />
+
+    {#if android}<ExportCard projectId={id} onerror={(e) => (error = e)} />{/if}
 
     <div class="card">
       <button class="plain observations" onclick={() => go(listRoute(id))}><strong>{t("observations.title")}</strong></button>

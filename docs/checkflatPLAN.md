@@ -53,6 +53,8 @@ Offline-first app for real-estate site visits: load PDF plans, drop numbered pin
 5. **Closed observations on the plan: not answered.** The default stays (closed pins stay visible, in green); the question is asked again.
 6. **Cover: the visit date and the report date, as built.** *(Default holds.)*
 
+**To tell the client (Sprint 8b, D-035; not a client answer):** exporting a project fixes its numbers, as the first report does. After an export, deleting an observation leaves a gap instead of moving the later numbers down.
+
 ## 1. Concept
 - **Project** (a building/site) → contains **Plans** (one PDF each) and **Visits** (dated sessions).
 - During a **Visit**, the user opens a plan, taps a spot → creates an **Observation**: auto ref number, pin, photo(s) with annotation, description.
@@ -100,7 +102,7 @@ Offline-first app for real-estate site visits: load PDF plans, drop numbered pin
 | Storage | SQLite (`rusqlite`) + files in app data dir | Offline, portable |
 | Images | Rust `image` crate: EXIF orientation applied, resize to ≤ 1600 px JPEG q85, EXIF date kept as `taken_at`, stored without EXIF (D-022) | Small reports |
 | Report | Rust: embedded **Typst** through `typst-as-lib` (D-004, closed in D-024); photos downscaled to 640 px / JPEG q75 before embedding (D-029); timestamps converted per instant with the device's IANA zone (`jiff`, system tzdata on Android); the latest report per project kept with its metadata (`reports/<project>.json`) and a readable name `<project> - <yyyy-mm-dd> - <EN|PT>.pdf` (D-028) | Templated layout, EN/PT with hyphenation; bounded memory; DST-safe captions |
-| Transfer | Project archive: `.zip` with SQLite export + files | Simple phone → laptop move |
+| Transfer | Project archive: a `.zip` with the project's rows as JSON, plan PDFs and photos (stored, checked whole on import; D-035) | Simple phone → laptop move, one direction |
 | Camera / gallery / report hand-off | Tauri mobile plugin (Kotlin): `ACTION_IMAGE_CAPTURE` into its own FileProvider, system Photo Picker, HEIC → JPEG conversion; report Open (`ACTION_VIEW`) and Share (ShareCompat) of a copy under the cache's `reports/`, the installed version; its FileProvider is the app's only one (cache `captures/` + `reports/`, a folder per report, checked in CI); Windows: file picker, report Open with the default PDF app and "Save a copy…" through a save dialog opened from Rust (D-029) | `<input capture>` opens the Photo Picker in the Android WebView (D-003); the plugin is the Android bridge (D-022, D-028) |
 | i18n | Shared EN/PT string files for UI + report | One source of truth |
 | CI | GitHub Actions: Android APK + Windows installer | Dev machine is macOS |
@@ -182,6 +184,46 @@ Note: observations belong to the project (not one visit) so they can carry over;
       - The report-language select is set once from the UI language (`ReportCard.svelte:17`); another project's run answers `report_busy` without naming it; Generate with no observations makes a cover with no hint; with a run in progress Back on Projects backgrounds the app even with the delete dialog open (`App.svelte:65`).
       - `save_failed` says "close it and try again" for every I/O failure, also a read-only folder (`commands/report.rs:231`); PT wording: Eliminar/Apagar/Remover, two errors without a final period.
     - *Tooling and OCR leftovers:* `spikes/pss-app-fast.sh` (stderr, looser TOTAL parsing, header name); `share_copy` logs nothing when its part file cannot be removed (`reports.rs:245`); `followBackend` has no time bound (`jobs.ts:66-70`; a hung run would still hold the slot); `moveTaskToBack`'s boolean is unused (`CameraCapturePlugin.kt:384-387`).
+  - **Triage of that backlog for v0.2 (2026-12-29, against the code of PR #17; nothing fixed yet).**
+    - **Fix now:**
+      - Power cut can lose the last save: `synchronous = FULL` (`db.rs:39`).
+      - Photo originals and share copies stay in the cache until the next use: purge at startup. More weight since 8b, whose exports are share copies too.
+      - Gallery photo with no time zone in it is one hour off across a clock change: the wrong time is stored and printed.
+      - Back or Escape in the annotation editor drops the drawing: ask first, as the sheet does.
+    - **Later:**
+      - Kill between moving a photo and saving: the photo goes to the 7-day trash and the restored sheet does not say so.
+      - Kill between saving an observation and clearing its draft: it can be saved twice.
+      - Kill while a new camera photo is processed: the photo is not offered again.
+      - A draft older than its staged photos comes back without them.
+      - Lost camera result: "capture already in progress" until a restart.
+      - A recovered camera photo is not tied to the sheet it was taken for.
+      - Comment on why `viewPdf`/`sharePdf` have no permission file: with the next plugin change.
+      - Emoji print as a box.
+      - A plan title of about 85+ characters squeezes the project name in the report header.
+      - A damaged tile prints "Plan not prepared on this device".
+      - "N photos could not be read" is not kept with the report.
+      - Test that a description up to 150 mm stays whole.
+      - Memory of the sheet plus the annotation editor over a zoomed plan: measure in the next P30 session.
+      - A name of spaces only gets the generic message.
+      - No Cancel while the plan import reads the PDF.
+      - No "no pins yet" hint on the phone.
+      - Nothing says that Done in the annotation editor saves to the sheet only.
+      - Generate with no observations gives only a cover, with no hint.
+      - `save_failed` gives the wrong advice for a read-only folder.
+      - PT wording: Eliminar/Apagar/Remover, and errors without a final period.
+    - **Drop:**
+      - Share folder left when a project is deleted with its copy open on Windows: the startup purge above covers it.
+      - `tmp/` files of a dropped draft: the startup sweep takes them after a day.
+      - `check-fileprovider.sh` ignores providers without `FILE_PROVIDER_PATHS`: those are not FileProviders.
+      - Fragile spots in `photo_layout.rs` (caption distance, "Images" count, page-sort key): they have caused no trouble.
+      - typst-as-lib's extra copy of images and fonts: about 10 MB, inside every measured figure.
+      - Report language set once from the UI language: it can be changed next to Gerar.
+      - `report_busy` does not name the other project: the message is enough.
+      - Back on Projects with the delete dialog open during a run: harmless.
+      - `pss-app-fast.sh` notes: a measuring tool, reworked since (D-033, D-034).
+      - `share_copy` does not log a part file it cannot remove: already fixed in 7a.
+      - `followBackend` has no time limit: a hung run would hold the slot anyway.
+      - `moveTaskToBack`'s unused boolean: no effect.
   - **Backlog from the ultrareview of PR #10 — taken into Sprint 7a (2026-10-27, D-029; the third finding, the share copy's age, is fixed; the other two in 7a, D-030):**
     - ✅ *One atomic-write helper (7a):* `write_via_part`, `share_copy` and `save_copy` (`reports.rs`) each write "part file → fsync → rename → remove the part on failure" by hand, and the three already differ (`share_copy` does not fsync and drops the removal error, which also covers the `share_copy` leftover above). Make `write_via_part` take a closure that fills the part file (bytes or `std::fs::copy`) and call it from all three, so a change to the rule (the Windows lock handling in D-029) is made once. Nit; do it before the next change to any of the three.
     - ◐ *`reportRunning` from the backend after a reload (7a: adopted as a job, the card and `watchRunning` follow it; Back-at-root after an activity recreation is still not fixed, D-030):* `App.svelte` sets `reportRunning` from `watchRunning`, which counts only runs started by this page, so after an activity recreation mid-run Back on Projects closes the app and ends the run (`followBackend` follows the run for the card but does not register it in `jobs.ts`). Drive it from the backend as well (`followBackend` registers in `jobs.ts`, or `App` asks `api.reportRunning()`). Needs an Android check by the density-change route (`wm density`), which is how the page reload is provoked. Known and documented in D-029 ("Open after 6b"); not hit in normal use.
@@ -195,7 +237,7 @@ Note: observations belong to the project (not one visit) so they can carry over;
 - **Sprint 7d** ✅ (PR #15, merged 2026-12-23) (asked by the client on 2026-12-17, §0; plan `docs/sprint-7-plan.md` Part 7d, decision D-033; branch `sprint-7d`, no migration): **(a)** the report's closed section **with the plan crop** (no photos), two entries to a page; **(b)** **reopen in a later visit keeping the number**, asking first and going through the visit gate; only the last closure is kept (`resolved_visit_id` stays while the observation is open again), with the "Reaberta · fechada na Visita N" line in the report; every reader of `resolved_visit_id` audited and tested. Emulator E1–E7 and the E5 report in D-033. P30 re-measure done (D-033): with 800 px closed crops 56 open ≈ 545 MB and 17.7 s, with 40 closed ≈ 609 MB and 24.4 s; **closed crops are now 600 px (open ones 800 px): 56 open ≈ 528 MB and 18.0 s, with 40 closed ≈ 583 MB and 23.5 s (limit 650 MB, 60 s), 1.37 MB per closed entry, so the limit is at ≈ 89 closed entries with 56 open** (next steps proposed in D-033, not built). The P30 touch checklist passed on the CI build. **Pending:** Windows (the preview).
 - **Sprint 8** (plan `docs/sprint-8-plan.md`, approved 2026-12-23, no migration), in two parts:
   - **8a** (branch `sprint-8a`, PR #16, decision D-034): the question before a report the phone may lack the memory for; the two must-fixes for fraction codes with no row in the list (D-030 finding 4: selectable for a report; D-031 finding 8: a frozen number is never given out again, and such numbers lock the scope); the dev-seed check of the finished Windows installer. Emulator A1 to A6 in D-034. P30 measured on 2026-12-28: the estimate is 29 to 87 MB above the measured peak, never below; Martín keeps it as a deliberate upper bound (rule: never below measured). Martín's touch check on the P30 passed (2026-12-28). **Pending:** Windows (the preview).
-  - **8b** (not started): the project archive, export on the phone and import on the laptop. Exporting freezes the project's numbers, and the confirmation says so; Substituir says that changes made on that computer are replaced. **Must-carry (D-033):** an observation a later visit reopened is open (`resolved_at` NULL) and still has `resolved_visit_id`; the archive must export and import both columns as they are, never infer "closed" from `resolved_visit_id` alone, and keep that visit's number and date with it (a round-trip test with a reopened observation). Ends with the v0.2 super review.
+  - **8b** (branch `sprint-8b`, decision D-035, version 0.2.0): the project archive. Export on Android (Guardar, Partilhar; it freezes the project's numbers and says so), import on the computer (preview, Substituir, Criar cópia), the plans prepared after an import, reports whose PDF is on the phone. The must-carry of D-033 (a reopened observation) and the code rules of the 8a review are covered by tests. Emulator B1 to B6 in D-035. **Pending:** the P30 with two visits, the desktop app on the Mac with those files, Windows (the preview), the v0.2 super review before the merge.
 - *Exit*: two consecutive real visits on one project, report produced on the laptop. **→ v0.2 = MVP**
 
 ### M5 — Later (after v0.2 feedback)

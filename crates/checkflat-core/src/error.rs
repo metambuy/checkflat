@@ -44,6 +44,8 @@ pub enum CoreError {
     VisitOpen,
     #[error("the visit has observations or photos and cannot be discarded")]
     VisitInUse,
+    #[error("project archive: {0}")]
+    Archive(ArchiveProblem),
 }
 
 impl CoreError {
@@ -52,6 +54,7 @@ impl CoreError {
         match self {
             CoreError::Db(_) => "db",
             CoreError::Migration(_) => "migration",
+            CoreError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => "no_space",
             CoreError::Io(_) => "io",
             CoreError::InvalidPath(_) => "invalid_path",
             CoreError::NotFound => "not_found",
@@ -70,7 +73,77 @@ impl CoreError {
             CoreError::NoOpenVisit => "no_open_visit",
             CoreError::VisitOpen => "visit_open",
             CoreError::VisitInUse => "visit_in_use",
+            CoreError::Archive(p) => p.code(),
         }
+    }
+}
+
+/// What is wrong with a project archive (`archive`, Sprint 8b, D-035); one code each. The strings are
+/// for logs; `detail` is what the UI's message names.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ArchiveProblem {
+    #[error("not a readable archive ({0})")]
+    Unreadable(String),
+    #[error("made by a newer version of the app")]
+    TooNew,
+    #[error("unknown format version")]
+    UnknownVersion,
+    #[error("over a size limit ({0})")]
+    TooLarge(String),
+    #[error("unexpected entry ({0})")]
+    UnexpectedEntry(String),
+    #[error("a row the app does not accept ({0})")]
+    Rows(String),
+    #[error("ids that do not fit together ({0})")]
+    Links(String),
+    #[error("fraction code {0:?} is not valid")]
+    Code(String),
+    #[error("two observations share a number in the sequence {0:?}")]
+    Numbers(String),
+    #[error("a plan or photo file is not valid ({0})")]
+    BadFile(String),
+    #[error("conflicts with what is on this device ({0})")]
+    Conflict(String),
+    #[error("the PDF of plan {0:?} is missing")]
+    PlanMissing(String),
+    #[error("the project cannot be exported ({0})")]
+    NotExportable(String),
+    #[error("the exported file is no longer there")]
+    ExportGone,
+}
+
+impl ArchiveProblem {
+    pub fn code(&self) -> &'static str {
+        match self {
+            ArchiveProblem::Unreadable(_) => "archive_unreadable",
+            ArchiveProblem::TooNew => "archive_too_new",
+            ArchiveProblem::UnknownVersion => "archive_unknown_version",
+            ArchiveProblem::TooLarge(_) => "archive_too_large",
+            ArchiveProblem::UnexpectedEntry(_) => "archive_unexpected_entry",
+            ArchiveProblem::Rows(_) => "archive_rows",
+            ArchiveProblem::Links(_) => "archive_links",
+            ArchiveProblem::Code(_) => "archive_code",
+            ArchiveProblem::Numbers(_) => "archive_numbers",
+            ArchiveProblem::BadFile(_) => "archive_bad_file",
+            ArchiveProblem::Conflict(_) => "archive_conflict",
+            ArchiveProblem::PlanMissing(_) => "archive_plan_missing",
+            ArchiveProblem::NotExportable(_) => "archive_not_exportable",
+            ArchiveProblem::ExportGone => "archive_gone",
+        }
+    }
+
+    /// What the message names: the fraction code, the sequence or the plan.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            ArchiveProblem::Code(s) | ArchiveProblem::Numbers(s) | ArchiveProblem::PlanMissing(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl From<ArchiveProblem> for CoreError {
+    fn from(p: ArchiveProblem) -> Self {
+        CoreError::Archive(p)
     }
 }
 
