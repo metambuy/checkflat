@@ -23,6 +23,7 @@ use zip::{CompressionMethod, ZipArchive};
 use super::format::{self, FractionRow, Manifest, Rows};
 use crate::error::ArchiveProblem;
 use crate::paths::{self, photo_file, plan_file, staging_archive, RelPath, SweepReport, PROJECTS_DIR, REPORTS_DIR, TMP_DIR, TRASH_DIR};
+use crate::repo::projects;
 use crate::{clock, ids, reports, CoreError, Result};
 
 /// What to do with the project in the file.
@@ -394,9 +395,7 @@ pub fn import_with(conn: &Connection, data_dir: &Path, token: &str, choice: &Cho
 /// Gives every id in the rows a new one and the project its name; returns old → new. The new ids are
 /// made in the order of the old: photos of one save share their time and sort by id.
 fn as_copy(rows: &mut Rows, name: &str) -> Result<HashMap<String, String>> {
-    if name.trim().is_empty() {
-        return Err(CoreError::Validation("name is empty".into()));
-    }
+    let name = projects::clean_name(name)?;
     let mut old: BTreeSet<&String> = BTreeSet::from([&rows.project.id]);
     old.extend(rows.fractions.iter().map(|x| &x.id));
     old.extend(rows.plans.iter().map(|x| &x.id));
@@ -423,7 +422,7 @@ fn as_copy(rows: &mut Rows, name: &str) -> Result<HashMap<String, String>> {
         p.visit_id.iter_mut().for_each(set);
     }
     rows.reports.iter_mut().filter_map(|r| r.visit.as_mut()).for_each(|v| set(&mut v.id));
-    rows.project.name = name.trim().to_string();
+    rows.project.name = name;
     rows.project.updated_at = clock::now_iso(); // first in the projects list, like a new project
     Ok(new)
 }

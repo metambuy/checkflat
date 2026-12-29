@@ -9,7 +9,7 @@ use crate::reports;
 use crate::repo::{fractions, observations};
 use crate::{clock, ids, CoreError, Result};
 
-fn clean_name(name: &str) -> Result<String> {
+pub(crate) fn clean_name(name: &str) -> Result<String> {
     let n = name.trim();
     if n.is_empty() {
         return Err(CoreError::Validation("name is empty".into()));
