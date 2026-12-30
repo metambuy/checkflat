@@ -16,7 +16,7 @@
   import { isAndroid } from "../platform";
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
-  import type { SheetState } from "../sheet/draft";
+  import { settleCaptures, type SheetState } from "../sheet/draft";
   import { recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
   import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
@@ -43,8 +43,8 @@
     observation?: Observation | null;
     /** A restored draft (after the app was killed): the input to start from. */
     initial?: SheetState | null;
-    /** The sheet's input changed (debounced), or must be stored now (`immediate`, before the camera or picker opens). */
-    onstate?: (s: SheetState, immediate: boolean) => void | Promise<void>;
+    /** The sheet's input changed (debounced), or must be stored now (`immediate`, before the camera or picker opens). Resolves true once it is stored. */
+    onstate?: (s: SheetState, immediate: boolean) => Promise<boolean>;
     saving: boolean;
     /** The failed save, shown here so the user can fix the input and retry. */
     error: AppError | null;
@@ -109,11 +109,14 @@
     untrack(() => void onstate?.(s, false));
   });
 
-  /** The photos recovered into this sheet are stored with its draft first; only then are their originals forgotten. */
-  async function settleCaptures(paths: string[]) {
-    if (paths.length === 0) return;
-    await onstate?.(snapshot(), true);
-    for (const p of paths) await forgetCapture(p).catch((e) => console.warn("[recovery] the original stays pending", e));
+  /** Camera photos in this sheet whose originals are still kept: their draft is not stored yet, or could not be. */
+  let unsettled: string[] = [];
+  async function settle(paths: string[]) {
+    unsettled = [...unsettled, ...paths];
+    const tried = [...unsettled];
+    const left = await settleCaptures(tried, () => onstate?.(snapshot(), true) ?? Promise.resolve(false), forgetCapture);
+    if (left.length > 0) console.warn("[recovery] originals kept", left);
+    unsettled = unsettled.filter((p) => left.includes(p) || !tried.includes(p)); // another may have been added meanwhile
   }
   function addRecovered() {
     if (!offered || saving || !canAdd(photos, blocked)) return;
@@ -121,11 +124,11 @@
     takeRecovered(r);
     photos = addStaged(photos, r.photo);
     captures = [...captures, r.path];
-    void settleCaptures([r.path]);
+    void settle([r.path]);
   }
 
   onMount(() => {
-    void settleCaptures(captures);
+    void settle(captures);
     void isAndroid().then((a) => (camera = a));
     if (observation) {
       void api
@@ -149,6 +152,8 @@
   // already, and discarding a missing file is a no-op, so this also covers a successful save.
   onDestroy(() => {
     for (const p of photos.staged) void api.discardStagedPhoto(p.token).catch(() => {});
+    // Saved or given up with the sheet: an original still kept would be offered again.
+    for (const p of unsettled) void forgetCapture(p).catch(() => {});
   });
 
   async function add(getPath: () => Promise<string | null>) {
@@ -156,7 +161,7 @@
     // processed (HEIC conversion, cloud download); every way out ends idle.
     const r = await startAdd(
       () => !saving && canAdd(photos, blocked),
-      () => onstate?.(snapshot(), true),
+      async () => void (await onstate?.(snapshot(), true)),
       { getPath, stage: stagePath, watchReturn: () => watchReturn(window, document) },
       (p) => {
         if (p === "picking") photoError = null;

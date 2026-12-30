@@ -142,27 +142,36 @@ export function sheetSeed(restored: SheetDraft | null, mode: "create" | "edit"):
 export interface DraftSaver {
   /** Write soon (coalesces rapid changes). */
   schedule(d: SheetDraft): void;
-  /** Write now; resolves when it is stored. */
-  flush(d: SheetDraft): Promise<void>;
+  /** Write now; resolves when that is over: true if it is stored. */
+  flush(d: SheetDraft): Promise<boolean>;
   /** Before the sheet is saved: what is pending is written, and nothing is on its way that could store the draft again after the save has deleted it (D-036). */
-  drain(): Promise<void>;
+  drain(): Promise<unknown>;
   /** Forget the draft: cancels a pending write, then stores "". */
-  clear(): Promise<void>;
+  clear(): Promise<unknown>;
 }
 
 /** Debounced, ordered writes: a clear can never be overtaken by an earlier write. */
 export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 400, onError?: (e: unknown) => void): DraftSaver {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: SheetDraft | null = null;
-  let chain: Promise<void> = Promise.resolve();
+  let chain: Promise<boolean> = Promise.resolve(true);
   // A failed write must not break the chain (later writes still go out), but it must be heard:
   // a draft that is never stored means recovery silently does not work.
-  const enqueue = (raw: string) => (chain = chain.then(() => put(raw)).catch((e) => onError?.(e)));
+  const enqueue = (raw: string) =>
+    (chain = chain
+      .then(() => put(raw))
+      .then(
+        () => true,
+        (e) => {
+          onError?.(e);
+          return false;
+        },
+      ));
   const cancelTimer = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
-  const write = (): Promise<void> => {
+  const write = (): Promise<boolean> => {
     cancelTimer();
     const d = latest;
     latest = null;
@@ -185,6 +194,19 @@ export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 
       return enqueue("");
     },
   };
+}
+
+/**
+ * Forgets the originals of the camera photos in `paths`, which are among the sheet's photos, once the
+ * sheet's draft that lists them is stored. If it could not be stored (a full disk) they stay: a photo
+ * whose only trace is the open page would be lost if the app were closed (D-036). Returns the paths
+ * still not forgotten.
+ */
+export async function settleCaptures(paths: string[], store: () => Promise<boolean>, forget: (path: string) => Promise<void>): Promise<string[]> {
+  if (paths.length === 0 || !(await store().catch(() => false))) return paths;
+  const left: string[] = [];
+  for (const p of paths) await forget(p).catch(() => left.push(p));
+  return left;
 }
 
 // --- Startup recovery --------------------------------------------------------------------------

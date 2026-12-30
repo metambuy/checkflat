@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, reopenSheet, restoreTarget, serializeDraft, sheetSeed, type Reopen, type RecoveryDeps, type SheetDraft } from "./draft.ts";
+import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, reopenSheet, restoreTarget, serializeDraft, sheetSeed, type Reopen, type RecoveryDeps, type SheetDraft, settleCaptures } from "./draft.ts";
 import type { Annotation } from "../annotate/model.ts";
 
 const NOW = 1_800_000_000_000;
@@ -103,6 +103,21 @@ test("saver: drained before a save, nothing is left that could store the draft a
   } finally {
     mock.timers.reset();
   }
+});
+
+test("a camera photo's original is forgotten only once the draft that lists it is stored (D-036)", async () => {
+  const forgotten: string[] = [];
+  const forget = async (p: string) => void forgotten.push(p);
+  let full = true;
+  const saver = createDraftSaver(async () => { if (full) throw new Error("disk full"); }, 400, () => {});
+  const store = () => saver.flush(draft({ captures: [IMG] }));
+  assert.deepEqual(await settleCaptures([IMG], store, forget), [IMG]);
+  assert.deepEqual(forgotten, [], "not stored: the original stays, to be offered after a restart");
+  full = false;
+  assert.deepEqual(await settleCaptures([IMG], store, forget), []);
+  assert.deepEqual(forgotten, [IMG]);
+  assert.deepEqual(await settleCaptures([IMG], async () => { throw new Error("no sheet"); }, forget), [IMG]);
+  assert.deepEqual(await settleCaptures([IMG], store, async () => { throw new Error("plugin"); }), [IMG], "still to be forgotten");
 });
 
 const deps = (over: Partial<RecoveryDeps> = {}): RecoveryDeps & { cleared: number } => {
