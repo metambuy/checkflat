@@ -217,12 +217,9 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
             pendingFile = null
             Log.i(TAG, "capture: result code=${result.resultCode} exists=${file.exists()} bytes=${file.length()} ${after()}")
             // The photo stays noted until the page has stored it with its form and calls `forgetCapture`.
-            if (pending.ended(file.absolutePath, result.resultCode == Activity.RESULT_OK, file.length())) {
-                invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
-            } else {
-                file.delete()
-                invoke.resolve(JSObject()) // cancelled: no path
-            }
+            val end = pending.ended(file.absolutePath, result.resultCode == Activity.RESULT_OK, file.length())
+            if (end == PendingCaptures.End.CANCELLED) file.delete() // empty, if there at all
+            invoke.resolve(JSObject().apply { if (end == PendingCaptures.End.TAKEN) put("path", file.absolutePath) })
         }
     }
 

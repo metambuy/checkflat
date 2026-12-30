@@ -1,9 +1,8 @@
 package com.checkflat.cameracapture
 
 import com.checkflat.cameracapture.PendingCaptures.Capture
+import com.checkflat.cameracapture.PendingCaptures.End
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PendingCapturesTest {
@@ -27,12 +26,26 @@ class PendingCapturesTest {
     @Test
     fun aPhotoStaysNotedWhenTheCameraReturnsUntilThePageHasStoredIt() {
         pending.add("/c/IMG_1.jpg", "form-a")
-        assertTrue(pending.ended("/c/IMG_1.jpg", ok = true, bytes = 64_000))
+        assertEquals(End.TAKEN, pending.ended("/c/IMG_1.jpg", ok = true, bytes = 64_000))
         assertEquals("the app may be closed while the page processes it", listOf(Capture("/c/IMG_1.jpg", "form-a")), pending.all())
         pending.forget("/c/IMG_1.jpg")
         pending.add("/c/IMG_2.jpg", "form-a")
-        assertFalse(pending.ended("/c/IMG_2.jpg", ok = false, bytes = 0))
+        assertEquals(End.CANCELLED, pending.ended("/c/IMG_2.jpg", ok = false, bytes = 0))
         assertEquals("closed without a photo", emptyList<Capture>(), pending.all())
+    }
+
+    @Test
+    fun aFileStillEmptyAfterAnOkKeepsItsNoteAndItsForm() {
+        pending.add("/c/IMG_1.jpg", "form-a")
+        assertEquals(End.LATE, pending.ended("/c/IMG_1.jpg", ok = true, bytes = 0))
+        assertEquals(listOf(Capture("/c/IMG_1.jpg", "form-a")), pending.all())
+    }
+
+    @Test
+    fun aCancelledCaptureWithContentIsKeptAndOfferedToTheUserNotToItsForm() {
+        pending.add("/c/IMG_1.jpg", "form-a")
+        assertEquals(End.ASK, pending.ended("/c/IMG_1.jpg", ok = false, bytes = 30_000))
+        assertEquals("no form: the page asks before adding it anywhere", listOf(Capture("/c/IMG_1.jpg", "")), pending.all())
     }
 
     @Test

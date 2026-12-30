@@ -17,7 +17,7 @@
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
   import { settleCaptures, type SheetCapture, type SheetState } from "../sheet/draft";
-  import { offerRecovered, recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
+  import { offerLeftByCamera, offerRecovered, recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
   import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
   import type { Annotation } from "../annotate/model";
@@ -180,6 +180,7 @@
       if (capture && original !== null) void offerRecovered([{ path: original, form: formId }]);
       return;
     }
+    if (capture && original === null && !r.error) void offerLeftByCamera().catch((e) => console.warn("[recovery] could not ask for photos left by the camera", e));
     if (r.staged) {
       photos = addStaged(photos, r.staged);
       if (capture && original !== null) {
@@ -272,7 +273,7 @@
         {/each}
       </ul>
       {#if offered}
-        <!-- A photo taken while the app was closed, for a form that is not this one: never added without an answer. -->
+        <!-- A camera photo that no form has and this one did not get: never added without an answer. -->
         <div class="recovered" role="group" aria-label={t("recovered.title")}>
           <img src={convertFileSrc(offered.photo.path)} alt="" />
           <div class="grow">

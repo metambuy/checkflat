@@ -235,6 +235,9 @@ export interface PendingCapture {
   form: string;
 }
 
+/** After the camera ended without a photo for its form: the ones it left for the user to place (no form), except those already offered since the app started. */
+export const toOffer = (pending: PendingCapture[], offered: ReadonlySet<string>): PendingCapture[] => pending.filter((c) => c.form === "" && !offered.has(c.path));
+
 export interface Recovery {
   /** The draft to restore, with the captures of its own form added to its photos. */
   draft: SheetDraft | null;

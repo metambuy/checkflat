@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, reopenSheet, restoreTarget, serializeDraft, sheetSeed, type Reopen, type RecoveryDeps, type SheetDraft, settleCaptures } from "./draft.ts";
+import { createDraftSaver, MAX_AGE_MS, parseDraft, recoverDraft, reopenSheet, restoreTarget, serializeDraft, sheetSeed, type Reopen, type RecoveryDeps, type SheetDraft, settleCaptures, toOffer } from "./draft.ts";
 import type { Annotation } from "../annotate/model.ts";
 
 const NOW = 1_800_000_000_000;
@@ -333,4 +333,10 @@ test("recovery: a plugin that answers within the timeout is used as before", asy
   });
   const { draft: r } = await recoverDraft(slow);
   assert.deepEqual(r?.staged.map((p) => p.token), ["t1", "staged-/cache/captures/IMG_2.jpg"]);
+});
+
+test("after a cancelled camera only photos left for no form are offered, and none twice (D-036)", () => {
+  const left = taken("", "/cache/captures/IMG_3.jpg");
+  const pending = [taken("f1"), left, taken("", "/cache/captures/IMG_4.jpg")];
+  assert.deepEqual(toOffer(pending, new Set(["/cache/captures/IMG_4.jpg"])), [left], "f1's photo goes to its own form");
 });
