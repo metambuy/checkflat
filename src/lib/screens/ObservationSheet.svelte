@@ -16,7 +16,7 @@
   import { isAndroid } from "../platform";
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
-  import { settleCaptures, type SheetState } from "../sheet/draft";
+  import { settleCaptures, type SheetCapture, type SheetState } from "../sheet/draft";
   import { offerRecovered, recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
   import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
@@ -64,7 +64,7 @@
   let photos = $state<PhotoSet>(untrack(() => (initial ? { existing: [], staged: initial.staged, removed: initial.removed, annotations: initial.annotations } : noPhotos)));
   /** This opening of the sheet; a restored draft keeps the id it had, so its camera photo finds it (D-036). */
   const formId = untrack(() => initial?.formId || crypto.randomUUID());
-  let captures = $state<string[]>(untrack(() => initial?.captures ?? []));
+  let captures = $state<SheetCapture[]>(untrack(() => initial?.captures ?? []));
   /** The recovered photos answered "Não" in this sheet; the next one waiting is then offered. */
   let declined = $state<string[]>([]);
   const offered = $derived(recoveredPhoto(declined));
@@ -123,12 +123,12 @@
     const r = offered;
     takeRecovered(r);
     photos = addStaged(photos, r.photo);
-    captures = [...captures, r.path];
+    captures = [...captures, { path: r.path, token: r.photo.token }];
     void settle([r.path]);
   }
 
   onMount(() => {
-    void settle(captures);
+    void settle(captures.map((c) => c.path));
     void isAndroid().then((a) => (camera = a));
     if (observation) {
       void api
@@ -183,7 +183,7 @@
     if (r.staged) {
       photos = addStaged(photos, r.staged);
       if (capture && original !== null) {
-        captures = [...captures, original];
+        captures = [...captures, { path: original, token: r.staged.token }];
         void settle([original]);
       }
     }

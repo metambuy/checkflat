@@ -11,11 +11,17 @@ export const DRAFT_KEY = "sheet_draft";
 /** Same as the `tmp/` rule for staged files: an older draft has nothing left to recover. */
 export const MAX_AGE_MS = 24 * 3600 * 1000;
 
+/** A camera photo in a sheet: its original, and the staged copy made from it. */
+export interface SheetCapture {
+  path: string;
+  token: string;
+}
+
 export interface SheetState {
   /** This opening of the sheet, kept through a restore: a photo goes back only to the form it was taken for (D-036). "" in a draft from before it. */
   formId: string;
   /** Camera photos already among the photos, by the path of their original, so a kill cannot add one twice. */
-  captures: string[];
+  captures: SheetCapture[];
   fraction: string;
   description: string;
   /** Photos already processed into tmp/ and not saved yet (with the shapes drawn on them). */
@@ -72,8 +78,13 @@ export function parseDraft(raw: string | null | undefined, now: number): SheetDr
     if (typeof p !== "object" || p === null || !isStr(p.token) || !isStr(p.path) || !isStr(p.takenAt)) return null;
     staged.push({ token: p.token, path: p.path, takenAt: p.takenAt, annotation: parseAnnotation(p.annotation) });
   }
-  const captures = d.captures ?? [];
-  if (!Array.isArray(captures) || !captures.every(isStr)) return null;
+  if (d.captures !== undefined && !Array.isArray(d.captures)) return null;
+  const captures: SheetCapture[] = [];
+  for (const c of (d.captures as unknown[] | undefined) ?? []) {
+    if (isStr(c)) captures.push({ path: c, token: "" }); // test builds of Sprint 8c up to 136
+    else if (typeof c === "object" && c !== null && isStr((c as SheetCapture).path) && isStr((c as SheetCapture).token)) captures.push({ path: (c as SheetCapture).path, token: (c as SheetCapture).token });
+    else return null;
+  }
   const annotations: Record<string, Annotation | null> = {};
   if (d.annotations !== undefined) {
     if (typeof d.annotations !== "object" || d.annotations === null || Array.isArray(d.annotations)) return null;
@@ -277,22 +288,40 @@ export async function recoverDraft(deps: RecoveryDeps): Promise<Recovery> {
     if (raw) await deps.clear(); // malformed, expired, or its plan or pin is gone
     return { draft: null, waiting: outcome };
   }
-  const staged = [...draft.staged];
-  const captures = [...draft.captures];
+  const alive = new Set(await deps.existingTokens(draft.staged.map((p) => p.token)));
+  let staged = [...draft.staged];
+  let captures = [...draft.captures];
   const waiting: PendingCapture[] = [];
   for (const c of outcome) {
-    if (captures.includes(c.path)) continue; // stored with the draft just before the app was closed
+    const known = captures.find((x) => x.path === c.path);
+    if (known) {
+      // Stored with the draft just before the app was closed. If its copy is gone since (the 24 h rule
+      // of tmp/), it is made again from the original; until then the original must not be forgotten.
+      const old = staged.find((p) => p.token === known.token);
+      if (!old || alive.has(old.token)) continue; // removed by the user, or there
+      try {
+        const copy = { ...(await deps.stage(c.path)), annotation: old.annotation };
+        alive.add(copy.token);
+        staged = staged.map((p) => (p === old ? copy : p));
+        captures = captures.map((x) => (x === known ? { path: c.path, token: copy.token } : x));
+      } catch (e) {
+        captures = captures.filter((x) => x !== known);
+        console.warn("[recovery] the photo's copy is gone and could not be made again", e);
+      }
+      continue;
+    }
     if (draft.formId === "" || c.form !== draft.formId) {
       waiting.push(c);
       continue;
     }
     try {
-      staged.push(await deps.stage(c.path));
-      captures.push(c.path);
+      const copy = await deps.stage(c.path);
+      alive.add(copy.token);
+      staged.push(copy);
+      captures.push({ path: c.path, token: copy.token });
     } catch (e) {
       console.warn("[recovery] the recovered capture could not be processed", e);
     }
   }
-  const alive = new Set(await deps.existingTokens(staged.map((p) => p.token)));
   return { draft: { ...draft, staged: staged.filter((p) => alive.has(p.token)), captures }, waiting };
 }

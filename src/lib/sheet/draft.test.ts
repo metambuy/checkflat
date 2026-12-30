@@ -110,7 +110,7 @@ test("a camera photo's original is forgotten only once the draft that lists it i
   const forget = async (p: string) => void forgotten.push(p);
   let full = true;
   const saver = createDraftSaver(async () => { if (full) throw new Error("disk full"); }, 400, () => {});
-  const store = () => saver.flush(draft({ captures: [IMG] }));
+  const store = () => saver.flush(draft({ captures: [{ path: IMG, token: "t1" }] }));
   assert.deepEqual(await settleCaptures([IMG], store, forget), [IMG]);
   assert.deepEqual(forgotten, [], "not stored: the original stays, to be offered after a restart");
   full = false;
@@ -156,7 +156,7 @@ test("recovery: the photo taken behind the camera is added to the form it was ta
   const d = deps({ captures: async () => [taken("f1")] });
   const { draft: r, waiting } = await recoverDraft(d);
   assert.deepEqual(r?.staged.map((p) => p.token), ["t1", `staged-${IMG}`]);
-  assert.deepEqual(r?.captures, [IMG], "the restored sheet forgets it once it is stored");
+  assert.deepEqual(r?.captures, [{ path: IMG, token: `staged-${IMG}` }], "the restored sheet forgets it once it is stored");
   assert.deepEqual(waiting, []);
   assert.equal(r?.description, "crack");
   assert.equal(r?.fraction, "A");
@@ -179,21 +179,39 @@ test("recovery: a photo taken for another form is never added; the user is asked
 test("recovery: two photos waiting, one of them for the open form", async () => {
   const other = taken("f0", "/cache/captures/IMG_0.jpg");
   const { draft: r, waiting } = await recoverDraft(deps({ captures: async () => [other, taken("f1")] }));
-  assert.deepEqual(r?.captures, [IMG]);
+  assert.deepEqual(r?.captures.map((c) => c.path), [IMG]);
   assert.deepEqual(waiting, [other]);
 });
 
 test("recovery: a photo already stored with the draft is not added a second time", async () => {
   let staged = 0;
   const { draft: r, waiting } = await recoverDraft(deps({
-    loadRaw: async () => serializeDraft(draft({ captures: [IMG] })), // closed between storing and forgetting it
+    loadRaw: async () => serializeDraft(draft({ captures: [{ path: IMG, token: "t1" }] })), // closed between storing and forgetting it
     captures: async () => [taken("f1")],
     stage: async () => { staged++; return photo("again"); },
   }));
   assert.equal(staged, 0);
   assert.deepEqual(r?.staged.map((p) => p.token), ["t1"]);
-  assert.deepEqual(r?.captures, [IMG], "still listed, so the sheet forgets it now");
+  assert.deepEqual(r?.captures, [{ path: IMG, token: "t1" }], "still listed, so the sheet forgets it now");
   assert.deepEqual(waiting, []);
+});
+
+test("recovery: a listed photo whose copy is gone is made again from its original, never forgotten without one (D-036)", async () => {
+  const shapes = { v: 1, shapes: [{ t: "ellipse", cx: 0.5, cy: 0.5, rx: 0.1, ry: 0.1 }] } as never;
+  const stored = draft({ staged: [{ ...photo("t1"), annotation: shapes }, photo("t2")], captures: [{ path: IMG, token: "t1" }] });
+  const base = { loadRaw: async () => serializeDraft(stored), captures: async () => [taken("f1")], existingTokens: async (t: string[]) => t.filter((x) => x !== "t1") };
+  const { draft: r } = await recoverDraft(deps(base));
+  assert.deepEqual(r?.staged.map((p) => p.token), [`staged-${IMG}`, "t2"], "in its place");
+  assert.deepEqual(r?.staged[0].annotation, shapes, "with what was drawn on it");
+  assert.deepEqual(r?.captures, [{ path: IMG, token: `staged-${IMG}` }]);
+  // It cannot be read now: not listed, so the sheet does not forget the only copy left.
+  const { draft: u } = await recoverDraft(deps({ ...base, stage: async () => { throw { code: "unreadable_image" }; } }));
+  assert.deepEqual(u?.staged.map((p) => p.token), ["t2"]);
+  assert.deepEqual(u?.captures, []);
+  // Removed from the sheet by the user: it does not come back, and is forgotten.
+  const { draft: x } = await recoverDraft(deps({ ...base, loadRaw: async () => serializeDraft(draft({ staged: [photo("t2")], captures: [{ path: IMG, token: "t1" }] })) }));
+  assert.deepEqual(x?.staged.map((p) => p.token), ["t2"]);
+  assert.deepEqual(x?.captures, [{ path: IMG, token: "t1" }]);
 });
 
 test("recovery: staged photos whose file is gone are dropped; an unreadable capture is skipped", async () => {
