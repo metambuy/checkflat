@@ -62,6 +62,21 @@ class ResultSlotTest {
     }
 
     @Test
+    fun leavingAndReturningAgainStartsTheWaitAfresh() {
+        val call = slot.begin { lost++ }!!
+        slot.paused()
+        slot.resumed()
+        slot.paused()
+        slot.resumed()
+        assertEquals(2, timers.size)
+        timers.removeAt(0)() // the first return's timer: the second return's wait is still running
+        assertEquals(0, lost)
+        assertTrue("a result can still arrive", slot.settle(call))
+        graceOver()
+        assertEquals(0, lost)
+    }
+
+    @Test
     fun theCallEndsWithTheActivityThatWaitedForIt() {
         val call = slot.begin { lost++ }!!
         slot.paused()

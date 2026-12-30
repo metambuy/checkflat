@@ -16,6 +16,8 @@ internal class ResultSlot(private val graceMs: Long, private val later: (Long, (
     }
 
     private var open: Call? = null
+    /** Counts the returns to the front: only the last one's timer may end the call. */
+    private var returns = 0
 
     val busy: Boolean get() = open != null
 
@@ -38,7 +40,9 @@ internal class ResultSlot(private val graceMs: Long, private val later: (Long, (
         if (!call.away) return
         call.away = false
         // Gone again within the grace (a permission question between two screens of the camera app): still open.
-        later(graceMs) { if (!call.away) lose(call) }
+        // Left and back within it: the wait starts again, the earlier timer no longer counts.
+        val mine = ++returns
+        later(graceMs) { if (mine == returns && !call.away) lose(call) }
     }
 
     fun destroyed() {
