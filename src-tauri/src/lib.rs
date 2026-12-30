@@ -151,7 +151,31 @@ fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => log::warn!("sweep failed: {e}"),
     }
     app.manage(AppState::new(opened.conn, data_dir));
+    purge_cache(app.handle());
     Ok(())
+}
+
+/// Startup cleaning of the app cache (D-036): share copies (reports and exported projects), and on
+/// Android the photo originals, older than a day. The originals wait for the plugin's answer about the
+/// captures still to be recovered, off the main thread, which the plugin needs; without an answer
+/// they all stay.
+fn purge_cache(app: &tauri::AppHandle) {
+    let Ok(cache) = app.path().app_cache_dir() else { return };
+    let now = std::time::SystemTime::now();
+    checkflat_core::reports::purge_share_copies(&cache.join(checkflat_core::paths::REPORTS_DIR), now);
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_camera_capture::CameraCaptureExt;
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || match app.camera_capture().pending_captures() {
+            Ok(p) => {
+                let waiting: Vec<_> = p.captures.into_iter().map(|c| c.path.into()).collect();
+                let removed = checkflat_core::cache::purge_originals(&cache, &waiting, now);
+                log::info!("cache: {removed} photo originals removed, {} waiting", waiting.len());
+            }
+            Err(e) => log::warn!("photo originals left in the cache: {e}"),
+        });
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

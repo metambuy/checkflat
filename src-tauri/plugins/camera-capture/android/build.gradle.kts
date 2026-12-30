@@ -27,4 +27,5 @@ dependencies {
     // HEIF capture time on conversion (ExifInterface reads and writes EXIF in HEIF/JPEG).
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }

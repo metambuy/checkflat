@@ -6,11 +6,22 @@
 import { parseAnnotation, type Annotation } from "../annotate/model.ts";
 import type { StagedPhoto } from "../api";
 
+/** The core deletes this setting in the transaction that saves the sheet (`settings::SHEET_DRAFT`). */
 export const DRAFT_KEY = "sheet_draft";
 /** Same as the `tmp/` rule for staged files: an older draft has nothing left to recover. */
 export const MAX_AGE_MS = 24 * 3600 * 1000;
 
+/** A camera photo in a sheet: its original, and the staged copy made from it. */
+export interface SheetCapture {
+  path: string;
+  token: string;
+}
+
 export interface SheetState {
+  /** This opening of the sheet, kept through a restore: a photo goes back only to the form it was taken for (D-036). "" in a draft from before it. */
+  formId: string;
+  /** Camera photos already among the photos, by the path of their original, so a kill cannot add one twice. */
+  captures: SheetCapture[];
   fraction: string;
   description: string;
   /** Photos already processed into tmp/ and not saved yet (with the shapes drawn on them). */
@@ -67,6 +78,13 @@ export function parseDraft(raw: string | null | undefined, now: number): SheetDr
     if (typeof p !== "object" || p === null || !isStr(p.token) || !isStr(p.path) || !isStr(p.takenAt)) return null;
     staged.push({ token: p.token, path: p.path, takenAt: p.takenAt, annotation: parseAnnotation(p.annotation) });
   }
+  if (d.captures !== undefined && !Array.isArray(d.captures)) return null;
+  const captures: SheetCapture[] = [];
+  for (const c of (d.captures as unknown[] | undefined) ?? []) {
+    if (isStr(c)) captures.push({ path: c, token: "" }); // test builds of Sprint 8c up to 136
+    else if (typeof c === "object" && c !== null && isStr((c as SheetCapture).path) && isStr((c as SheetCapture).token)) captures.push({ path: (c as SheetCapture).path, token: (c as SheetCapture).token });
+    else return null;
+  }
   const annotations: Record<string, Annotation | null> = {};
   if (d.annotations !== undefined) {
     if (typeof d.annotations !== "object" || d.annotations === null || Array.isArray(d.annotations)) return null;
@@ -85,6 +103,8 @@ export function parseDraft(raw: string | null | undefined, now: number): SheetDr
     y: d.y,
     fraction: d.fraction,
     description: d.description,
+    formId: isStr(d.formId) ? d.formId : "",
+    captures,
     staged,
     removed: d.removed as string[],
     annotations,
@@ -133,25 +153,36 @@ export function sheetSeed(restored: SheetDraft | null, mode: "create" | "edit"):
 export interface DraftSaver {
   /** Write soon (coalesces rapid changes). */
   schedule(d: SheetDraft): void;
-  /** Write now; resolves when it is stored. */
-  flush(d: SheetDraft): Promise<void>;
+  /** Write now; resolves when that is over: true if it is stored. */
+  flush(d: SheetDraft): Promise<boolean>;
+  /** Before the sheet is saved: what is pending is written, and nothing is on its way that could store the draft again after the save has deleted it (D-036). */
+  drain(): Promise<unknown>;
   /** Forget the draft: cancels a pending write, then stores "". */
-  clear(): Promise<void>;
+  clear(): Promise<unknown>;
 }
 
 /** Debounced, ordered writes: a clear can never be overtaken by an earlier write. */
 export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 400, onError?: (e: unknown) => void): DraftSaver {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: SheetDraft | null = null;
-  let chain: Promise<void> = Promise.resolve();
+  let chain: Promise<boolean> = Promise.resolve(true);
   // A failed write must not break the chain (later writes still go out), but it must be heard:
   // a draft that is never stored means recovery silently does not work.
-  const enqueue = (raw: string) => (chain = chain.then(() => put(raw)).catch((e) => onError?.(e)));
+  const enqueue = (raw: string) =>
+    (chain = chain
+      .then(() => put(raw))
+      .then(
+        () => true,
+        (e) => {
+          onError?.(e);
+          return false;
+        },
+      ));
   const cancelTimer = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
-  const write = (): Promise<void> => {
+  const write = (): Promise<boolean> => {
     cancelTimer();
     const d = latest;
     latest = null;
@@ -167,6 +198,7 @@ export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 
       latest = d;
       return write();
     },
+    drain: write,
     clear() {
       cancelTimer();
       latest = null;
@@ -175,17 +207,48 @@ export function createDraftSaver(put: (raw: string) => Promise<void>, delayMs = 
   };
 }
 
+/**
+ * Forgets the originals of the camera photos in `paths`, which are among the sheet's photos, once the
+ * sheet's draft that lists them is stored. If it could not be stored (a full disk) they stay: a photo
+ * whose only trace is the open page would be lost if the app were closed (D-036). Returns the paths
+ * still not forgotten.
+ */
+export async function settleCaptures(paths: string[], store: () => Promise<boolean>, forget: (path: string) => Promise<void>): Promise<string[]> {
+  if (paths.length === 0 || !(await store().catch(() => false))) return paths;
+  const left: string[] = [];
+  for (const p of paths) await forget(p).catch(() => left.push(p));
+  return left;
+}
+
 // --- Startup recovery --------------------------------------------------------------------------
 // At startup: if the sheet was open when the app died, bring back its input, plus the photo that
-// was being taken (a capture that finished while the app was not running).
+// was being taken (a capture that finished while the app was not running). A photo taken for any
+// other form is never added by itself: it is handed back as `waiting`, and the user is asked
+// (recovered.svelte.ts).
 
-/** How long startup waits for the plugin's recovered capture before it gives up and starts normally. */
+/** How long startup waits for the plugin's pending captures before it gives up and starts normally. */
 export const RECOVERY_TIMEOUT_MS = 3000;
+
+/** A photo taken while the app was not running: its original, and the form it was taken for. */
+export interface PendingCapture {
+  path: string;
+  form: string;
+}
+
+/** After the camera ended without a photo for its form: the ones it left for the user to place (no form), except those already offered since the app started. */
+export const toOffer = (pending: PendingCapture[], offered: ReadonlySet<string>): PendingCapture[] => pending.filter((c) => c.form === "" && !offered.has(c.path));
+
+export interface Recovery {
+  /** The draft to restore, with the captures of its own form added to its photos. */
+  draft: SheetDraft | null;
+  /** The captures that belong to no open form. */
+  waiting: PendingCapture[];
+}
 
 export interface RecoveryDeps {
   loadRaw: () => Promise<string | null>;
-  /** The plugin's recovered capture (a file path), or null. Always drained, so a stale one never lingers. */
-  takeCapture: () => Promise<string | null>;
+  /** The plugin's pending captures. Reading takes nothing: each is offered at every start until it is forgotten. */
+  captures: () => Promise<PendingCapture[]>;
   stage: (path: string) => Promise<StagedPhoto>;
   /** The subset of the tokens whose staged file still exists. */
   existingTokens: (tokens: string[]) => Promise<string[]>;
@@ -196,50 +259,72 @@ export interface RecoveryDeps {
   /** Where "recovery skipped" is reported (default: console.warn). */
   warn?: (message: string) => void;
   /** Override of {@link RECOVERY_TIMEOUT_MS} (tests). */
-  takeCaptureTimeoutMs?: number;
+  capturesTimeoutMs?: number;
 }
 
-/** The draft to restore (with the recovered capture added to its photos), or null. */
-export async function recoverDraft(deps: RecoveryDeps): Promise<SheetDraft | null> {
+/**
+ * What to bring back. The captures added to the draft are listed in `draft.captures`; they stay
+ * pending until the restored sheet has stored them (it then forgets them), so a kill, or a visit
+ * question that is cancelled, never loses one.
+ */
+export async function recoverDraft(deps: RecoveryDeps): Promise<Recovery> {
   const raw = await deps.loadRaw();
   const draft = parseDraft(raw, deps.now());
   // The plugin call must never hold startup hostage (a hung plugin, a dead bridge): past the
-  // timeout recovery is skipped and the app starts normally. The stored draft stays, so a later
-  // start can still restore it.
+  // timeout recovery is skipped and the app starts normally. The stored draft and the captures
+  // stay, so a later start can still restore them.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const outcome = await Promise.race([
     Promise.resolve()
-      .then(() => deps.takeCapture())
-      .then(
-        (path) => ({ path }),
-        () => ({ path: null }), // no plugin (desktop) or it failed: nothing recovered
-      ),
+      .then(() => deps.captures())
+      .catch((): PendingCapture[] => []), // no plugin or it failed: nothing recovered
     new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), deps.takeCaptureTimeoutMs ?? RECOVERY_TIMEOUT_MS);
+      timer = setTimeout(() => resolve("timeout"), deps.capturesTimeoutMs ?? RECOVERY_TIMEOUT_MS);
     }),
   ]);
   clearTimeout(timer);
   if (outcome === "timeout") {
-    (deps.warn ?? console.warn)(`[recovery] the plugin did not answer within ${deps.takeCaptureTimeoutMs ?? RECOVERY_TIMEOUT_MS} ms; recovery skipped`);
-    return null;
+    (deps.warn ?? console.warn)(`[recovery] the plugin did not answer within ${deps.capturesTimeoutMs ?? RECOVERY_TIMEOUT_MS} ms; recovery skipped`);
+    return { draft: null, waiting: [] };
   }
-  const captured: string | null = outcome.path;
-  if (!draft) {
-    if (raw) await deps.clear(); // malformed or expired
-    return null;
+  if (!draft || !(await deps.targetExists(draft))) {
+    if (raw) await deps.clear(); // malformed, expired, or its plan or pin is gone
+    return { draft: null, waiting: outcome };
   }
-  if (!(await deps.targetExists(draft))) {
-    await deps.clear();
-    return null;
-  }
-  let staged = draft.staged;
-  if (captured) {
+  const alive = new Set(await deps.existingTokens(draft.staged.map((p) => p.token)));
+  let staged = [...draft.staged];
+  let captures = [...draft.captures];
+  const waiting: PendingCapture[] = [];
+  for (const c of outcome) {
+    const known = captures.find((x) => x.path === c.path);
+    if (known) {
+      // Stored with the draft just before the app was closed. If its copy is gone since (the 24 h rule
+      // of tmp/), it is made again from the original; until then the original must not be forgotten.
+      const old = staged.find((p) => p.token === known.token);
+      if (!old || alive.has(old.token)) continue; // removed by the user, or there
+      try {
+        const copy = { ...(await deps.stage(c.path)), annotation: old.annotation };
+        alive.add(copy.token);
+        staged = staged.map((p) => (p === old ? copy : p));
+        captures = captures.map((x) => (x === known ? { path: c.path, token: copy.token } : x));
+      } catch (e) {
+        captures = captures.filter((x) => x !== known);
+        console.warn("[recovery] the photo's copy is gone and could not be made again", e);
+      }
+      continue;
+    }
+    if (draft.formId === "" || c.form !== draft.formId) {
+      waiting.push(c);
+      continue;
+    }
     try {
-      staged = [...staged, await deps.stage(captured)];
+      const copy = await deps.stage(c.path);
+      alive.add(copy.token);
+      staged.push(copy);
+      captures.push({ path: c.path, token: copy.token });
     } catch (e) {
       console.warn("[recovery] the recovered capture could not be processed", e);
     }
   }
-  const alive = new Set(await deps.existingTokens(staged.map((p) => p.token)));
-  return { ...draft, staged: staged.filter((p) => alive.has(p.token)) };
+  return { draft: { ...draft, staged: staged.filter((p) => alive.has(p.token)), captures }, waiting };
 }

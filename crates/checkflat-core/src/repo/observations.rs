@@ -15,7 +15,7 @@ use crate::paths::RelPath;
 use crate::photos::{PhotoAnnotation, PhotoInput};
 use crate::refs::{self, Scope, Template};
 use crate::repo::sequences::Counter;
-use crate::repo::{fractions, photos, plans, projects, sequences, visits};
+use crate::repo::{fractions, photos, plans, projects, sequences, settings, visits};
 use crate::{clock, ids, CoreError, Result};
 
 /// Photos per observation (client 2026-10-13, D-025); checked on create and edit, before anything
@@ -162,8 +162,8 @@ fn assign_ref(tx: &Connection, project: &Project, fraction: &str, now: &str) -> 
 /// ([`fractions::ensure`], whose canonical code is what gets stored), assign the ref
 /// ([`assign_ref`]), insert the observation and move its staged photos in
 /// ([`photos::attach`]); one to [`MAX_PHOTOS`] photos are required. The project must have an open
-/// visit (`no_open_visit`), which both the observation and its photos record (D-032). On any
-/// error nothing changes (staged files are back in `tmp/`).
+/// visit (`no_open_visit`), which both the observation and its photos record (D-032). The sheet's
+/// stored draft goes in the same transaction (D-036). On any error nothing changes (staged files are back in `tmp/`).
 #[allow(clippy::too_many_arguments)]
 pub fn create_observation(
     conn: &Connection,
@@ -191,6 +191,7 @@ pub fn create_observation(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
         params![id, project.id, plan_id, fraction, seq, seq_key, x, y, description.trim(), visit.id, now],
     )?;
+    settings::clear_sheet_draft(&tx)?;
     let moved = photos::attach(&tx, data_dir, &project.id, &id, new_photos, &now, Some(&visit.id))?;
     if let Err(e) = tx.commit() {
         photos::revert(&moved);
@@ -204,7 +205,7 @@ pub fn create_observation(
 /// here. The observation must end up with one to [`MAX_PHOTOS`] photos; an observation migrated
 /// from Sprint 3a (none) satisfies the minimum by adding one.
 /// One transaction: on any error the rows are unchanged and staged files are back in `tmp/`;
-/// removed files are deleted after the commit (row first, D-010). Photos added here record the
+/// the sheet's stored draft goes with the save, as on create; removed files are deleted after the commit (row first, D-010). Photos added here record the
 /// project's open visit, or none when no visit is open (an edit at the office stays possible).
 pub fn update_observation(
     conn: &Connection,
@@ -237,6 +238,7 @@ pub fn update_observation(
     for p in &removed {
         tx.execute("DELETE FROM photo WHERE id = ?1", [&p.id])?;
     }
+    settings::clear_sheet_draft(&tx)?;
     let visit = visits::open_for(&tx, &obs.project_id)?;
     let moved = photos::attach(&tx, data_dir, &obs.project_id, id, new_photos, &now, visit.as_ref().map(|v| v.id.as_str()))?;
     if let Err(e) = photos::set_annotations(&tx, id, &annotations).and_then(|()| Ok(tx.commit()?)) {

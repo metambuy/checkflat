@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, Row};
 
 use crate::annotation::to_column;
 use crate::models::Photo;
-use crate::paths::{photo_file, thumb_of, RelPath};
+use crate::paths::{photo_file, sync_dir, thumb_of, RelPath};
 use crate::photos::{staged_path, PhotoAnnotation, PhotoInput};
 use crate::{clock, ids, CoreError, Result};
 
@@ -88,6 +88,9 @@ pub fn attach(
                 "INSERT INTO photo(id, observation_id, visit_id, file_path, taken_at, annotation_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![id, observation_id, visit_id, rel.as_str(), taken_at, annotation_json, now],
             )?;
+        }
+        if let Some(dir) = moved.first().and_then(|(dest, _)| dest.parent()) {
+            sync_dir(dir);
         }
         Ok(())
     })();

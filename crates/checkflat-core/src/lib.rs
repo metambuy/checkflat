@@ -3,6 +3,7 @@
 
 pub mod annotation;
 pub mod archive;
+pub mod cache;
 pub mod clock;
 pub mod db;
 pub mod error;

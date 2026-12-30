@@ -50,7 +50,7 @@ fn jpeg_with_exif(w: u32, h: u32, orientation: Option<u16>, original: Option<&st
 }
 
 fn stage(data: &Path, bytes: Vec<u8>, offset_min: i32) -> checkflat_core::Result<photos::StagedPhoto> {
-    photos::stage(data, Cursor::new(bytes), offset_min)
+    photos::stage(data, Cursor::new(bytes), &clock::fixed_zone(offset_min))
 }
 
 fn staged_image(data: &Path, token: &str) -> image::DynamicImage {
@@ -111,12 +111,43 @@ fn taken_at_comes_from_exif_in_utc() {
     // A zone stated in the file wins over the device's.
     let s = stage(dir.path(), jpeg_with_exif(32, 32, None, Some("2026:10:05 14:03:09"), Some("-03:00")), 120).unwrap();
     assert_eq!(s.taken_at, "2026-10-05T17:03:09.000Z");
+    // No zone in the file: the device's rules on the photo's date, not the offset of the import (D-036).
+    let lisbon = clock::device_zone("Europe/Lisbon", 0);
+    let s = photos::stage(dir.path(), Cursor::new(jpeg_with_exif(32, 32, None, Some("2026:10:20 11:00:00"), None)), &lisbon).unwrap();
+    assert_eq!(s.taken_at, "2026-10-20T10:00:00.000Z");
     // No EXIF, or an unusable date: the import time.
     for bytes in [common::jpeg(32, 32), jpeg_with_exif(32, 32, None, Some("0000:00:00 00:00:00"), None)] {
         let s = stage(dir.path(), bytes, 0).unwrap();
         let at = clock::parse_iso(&s.taken_at).expect("iso");
         assert!((clock::parse_iso(&clock::now_iso()).unwrap() - at).whole_seconds().abs() < 5);
     }
+}
+
+/// D-036: the decoder fills the missing part of a cut JPEG with grey and says nothing, so a photo that
+/// the camera was still writing was stored half grey.
+#[test]
+fn a_jpeg_cut_short_is_refused_and_its_file_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    // With EXIF holding an end marker, as the thumbnail in a camera's file does.
+    let mut whole = jpeg_with_exif(900, 600, None, Some("2026:10:05 14:03:09"), None);
+    let thumb = [0xFF, 0xE1, 0x00, 0x08, 0xFF, 0xD8, 0xFF, 0xD9, 0x00, 0x00];
+    whole.splice(2..2, thumb);
+    let source = dir.path().join("IMG_1.jpg");
+    for cut in [whole.len() / 10, whole.len() / 2, whole.len() - 2] {
+        std::fs::write(&source, &whole[..cut]).unwrap();
+        let r = photos::stage(dir.path(), std::fs::File::open(&source).unwrap(), &checkflat_core::clock::fixed_zone(0));
+        assert!(matches!(r, Err(CoreError::UnreadableImage(_))), "{cut} of {} bytes", whole.len());
+        assert_eq!(std::fs::metadata(&source).unwrap().len(), cut as u64, "the original stays for a later try");
+        assert!(tmp_files(dir.path()).is_empty());
+    }
+    // Space reserved for the file and not written yet reads as zeros.
+    let mut reserved = whole[..whole.len() / 2].to_vec();
+    reserved.resize(whole.len(), 0);
+    assert!(stage(dir.path(), reserved, 0).is_err());
+    // Once it is whole it is accepted; so is what phones append after the image (motion photos, previews).
+    assert!(stage(dir.path(), whole.clone(), 0).is_ok());
+    whole.extend_from_slice(b"SEFT appended data");
+    assert!(stage(dir.path(), whole, 0).is_ok());
 }
 
 #[test]

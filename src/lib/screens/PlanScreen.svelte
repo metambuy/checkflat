@@ -251,15 +251,20 @@
     else closeSheet();
   }
 
-  /** Input of the open sheet → the stored draft. */
-  function sheetState(s: SheetState, immediate: boolean): Promise<void> | void {
+  /** Input of the open sheet → the stored draft. True once this input is stored (only when `immediate`). */
+  async function sheetState(s: SheetState, immediate: boolean): Promise<boolean> {
     sheetInput = s;
+    // While the sheet is being saved nothing stores its draft: the save deletes it, and a later write
+    // would offer the saved observation again after a kill (D-036). A failed save stores it again.
+    if (ds.saving || editSaving) return false;
     let d: SheetDraft | null = null;
     const base = { v: 1 as const, projectId, planId, ...s, savedAt: Date.now() };
     if (sheet === "create" && ds.draft) d = { ...base, mode: "create", observationId: null, x: ds.draft.x, y: ds.draft.y };
     else if (sheet === "edit" && selectedId) d = { ...base, mode: "edit", observationId: selectedId, x: 0, y: 0 };
-    if (!d) return;
-    return immediate ? saver.flush(d) : saver.schedule(d);
+    if (!d) return false;
+    if (immediate) return saver.flush(d);
+    saver.schedule(d);
+    return false;
   }
 
   /** Save of the sheet: one create_observation for the draft; the sheet closes with the draft on
@@ -268,13 +273,18 @@
   async function saveObservation(fraction: string, description: string, photos: SheetPhotos) {
     sheetError = null;
     try {
-      const pin = await confirm(() => ds, setDraft, (p) => api.createObservation(planId, p.x, p.y, fraction, description, photos.photos));
+      const pin = await confirm(() => ds, setDraft, async (p) => {
+        await saver.drain();
+        return api.createObservation(planId, p.x, p.y, fraction, description, photos.photos);
+      });
       if (!pin) return;
       selectedId = pin.id;
       pins = await api.listPins(planId);
     } catch (e) {
-      if (sheet) sheetError = asAppError(e);
-      else error = asAppError(e);
+      if (sheet) {
+        sheetError = asAppError(e);
+        if (sheetInput) void sheetState(sheetInput, false);
+      } else error = asAppError(e);
     }
   }
 
@@ -286,7 +296,10 @@
     editSaving = true;
     try {
       await saveThenRefresh({
-        save: async () => void (await api.updateObservation(pin.id, description, photos.photos, photos.removed, photos.annotations)),
+        save: async () => {
+          await saver.drain();
+          await api.updateObservation(pin.id, description, photos.photos, photos.removed, photos.annotations);
+        },
         onSaved: closeSheet,
         refresh: async () => void (pins = await api.listPins(planId)),
         onSaveError: (e) => (sheetError = asAppError(e)),
@@ -294,6 +307,7 @@
       });
     } finally {
       editSaving = false;
+      if (sheet && sheetInput) void sheetState(sheetInput, false); // the save failed: the sheet is still open
     }
   }
 

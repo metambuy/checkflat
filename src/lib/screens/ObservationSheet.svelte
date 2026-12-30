@@ -12,11 +12,13 @@
   import { errorText } from "../errors";
   import { t } from "../i18n.svelte";
   import { livePreview } from "../livePreview";
-  import { capturePath, pickPath, stagePath } from "../photoSource";
+  import { capturePath, forgetCapture, pickPath, stagePath } from "../photoSource";
   import { isAndroid } from "../platform";
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
-  import type { SheetState } from "../sheet/draft";
+  import { settleCaptures, type SheetCapture, type SheetState } from "../sheet/draft";
+  import { offerLeftByCamera, offerRecovered, recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
+  import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
   import type { Annotation } from "../annotate/model";
   import AnnotationEditor from "../annotate/AnnotationEditor.svelte";
@@ -41,8 +43,8 @@
     observation?: Observation | null;
     /** A restored draft (after the app was killed): the input to start from. */
     initial?: SheetState | null;
-    /** The sheet's input changed (debounced), or must be stored now (`immediate`, before the camera or picker opens). */
-    onstate?: (s: SheetState, immediate: boolean) => void | Promise<void>;
+    /** The sheet's input changed (debounced), or must be stored now (`immediate`, before the camera or picker opens). Resolves true once it is stored. */
+    onstate?: (s: SheetState, immediate: boolean) => Promise<boolean>;
     saving: boolean;
     /** The failed save, shown here so the user can fix the input and retry. */
     error: AppError | null;
@@ -60,6 +62,12 @@
   let fraction = $state(untrack(() => initial?.fraction ?? ""));
   let description = $state(untrack(() => initial?.description ?? observation?.description ?? ""));
   let photos = $state<PhotoSet>(untrack(() => (initial ? { existing: [], staged: initial.staged, removed: initial.removed, annotations: initial.annotations } : noPhotos)));
+  /** This opening of the sheet; a restored draft keeps the id it had, so its camera photo finds it (D-036). */
+  const formId = untrack(() => initial?.formId || crypto.randomUUID());
+  let captures = $state<SheetCapture[]>(untrack(() => initial?.captures ?? []));
+  /** The recovered photos answered "Não" in this sheet; the next one waiting is then offered. */
+  let declined = $state<string[]>([]);
+  const offered = $derived(recoveredPhoto(declined));
   let phase = $state<Phase>("idle");
   /** The photo open in the annotation editor. */
   let annotating = $state<PhotoItem | null>(null);
@@ -94,14 +102,33 @@
     if (!editing) previewer.update(typed);
   });
 
-  const snapshot = (): SheetState => ({ fraction, description, staged: photos.staged, removed: photos.removed, annotations: photos.annotations });
+  const snapshot = (): SheetState => ({ formId, captures, fraction, description, staged: photos.staged, removed: photos.removed, annotations: photos.annotations });
   // Every change of the input goes to the plan screen, which keeps the draft stored while the sheet is open.
   $effect(() => {
     const s = snapshot();
     untrack(() => void onstate?.(s, false));
   });
 
+  /** Camera photos in this sheet whose originals are still kept: their draft is not stored yet, or could not be. */
+  let unsettled: string[] = [];
+  async function settle(paths: string[]) {
+    unsettled = [...unsettled, ...paths];
+    const tried = [...unsettled];
+    const left = await settleCaptures(tried, () => onstate?.(snapshot(), true) ?? Promise.resolve(false), forgetCapture);
+    if (left.length > 0) console.warn("[recovery] originals kept", left);
+    unsettled = unsettled.filter((p) => left.includes(p) || !tried.includes(p)); // another may have been added meanwhile
+  }
+  function addRecovered() {
+    if (!offered || saving || !canAdd(photos, blocked)) return;
+    const r = offered;
+    takeRecovered(r);
+    photos = addStaged(photos, r.photo);
+    captures = [...captures, { path: r.path, token: r.photo.token }];
+    void settle([r.path]);
+  }
+
   onMount(() => {
+    void settle(captures.map((c) => c.path));
     void isAndroid().then((a) => (camera = a));
     if (observation) {
       void api
@@ -123,17 +150,23 @@
 
   // Staged files that were not saved go away with the sheet. A saved one was moved out of tmp/
   // already, and discarding a missing file is a no-op, so this also covers a successful save.
+  let gone = false;
   onDestroy(() => {
+    gone = true;
     for (const p of photos.staged) void api.discardStagedPhoto(p.token).catch(() => {});
+    // Saved or given up with the sheet: an original still kept would be offered again.
+    for (const p of unsettled) void forgetCapture(p).catch(() => {});
   });
 
-  async function add(getPath: () => Promise<string | null>) {
+  /** `capture`: the photo comes from the camera, whose original stays noted in the plugin until the photo is stored with this sheet's draft (D-036). */
+  async function add(getPath: () => Promise<string | null>, capture = false) {
+    let original: string | null = null;
     // "Preparing photo…" from the moment the camera/picker hands control back until the file is
     // processed (HEIC conversion, cloud download); every way out ends idle.
     const r = await startAdd(
       () => !saving && canAdd(photos, blocked),
-      () => onstate?.(snapshot(), true),
-      { getPath, stage: stagePath, watchReturn: () => watchReturn(window, document) },
+      async () => void (await onstate?.(snapshot(), true)),
+      { getPath: async () => (original = await getPath()), stage: stagePath, watchReturn: () => watchReturn(window, document) },
       (p) => {
         if (p === "picking") photoError = null;
         phase = p;
@@ -141,7 +174,20 @@
       },
     );
     if (!r) return;
-    if (r.staged) photos = addStaged(photos, r.staged);
+    if (gone) {
+      // The sheet was closed, without a question, while the photo was prepared: a camera photo is offered instead of dropped.
+      if (r.staged) void api.discardStagedPhoto(r.staged.token).catch(() => {});
+      if (capture && original !== null) void offerRecovered([{ path: original, form: formId }]);
+      return;
+    }
+    if (capture && original === null && !r.error) void offerLeftByCamera().catch((e) => console.warn("[recovery] could not ask for photos left by the camera", e));
+    if (r.staged) {
+      photos = addStaged(photos, r.staged);
+      if (capture && original !== null) {
+        captures = [...captures, { path: original, token: r.staged.token }];
+        void settle([original]);
+      }
+    }
     if (r.error) photoError = asAppError(r.error);
   }
   function removeItem(key: string, staged: boolean) {
@@ -226,9 +272,22 @@
           </li>
         {/each}
       </ul>
+      {#if offered}
+        <!-- A camera photo that no form has and this one did not get: never added without an answer. -->
+        <div class="recovered" role="group" aria-label={t("recovered.title")}>
+          <img src={convertFileSrc(offered.photo.path)} alt="" />
+          <div class="grow">
+            <p>{t("recovered.ask", { date: formatDateTime(new Date(offered.photo.takenAt)) })}</p>
+            <div class="answers">
+              <button type="button" onclick={addRecovered} disabled={saving || !canAdd(photos, blocked)}>{t("recovered.add")}</button>
+              <button type="button" onclick={() => (declined = [...declined, offered.path])}>{t("recovered.no")}</button>
+            </div>
+          </div>
+        </div>
+      {/if}
       <div class="add-row">
         {#if camera}
-          <button type="button" onclick={() => add(capturePath)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
+          <button type="button" onclick={() => add(() => capturePath(formId), true)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
         {/if}
         <button type="button" onclick={() => add(pickPath)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.gallery")}</button>
         {#if phase === "preparing"}<span class="muted" aria-live="polite">{t("photos.preparing")}</span>{/if}
@@ -269,6 +328,10 @@
   .x { position: absolute; top: -10px; right: -10px; width: 44px; height: 44px; min-height: 0; padding: 0; border: none; background: none; font-size: 0; }
   .x::before { content: "×"; position: absolute; top: 10px; right: 10px; width: 24px; height: 24px; line-height: 22px; font-size: 18px; text-align: center; border-radius: 12px; background: #b3261e; color: #fff; }
   .add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+  .recovered { display: flex; gap: 0.6rem; margin-top: 0.6rem; padding: 0.5rem; border: 1px solid #c5d3ea; border-radius: 8px; background: #eef3fb; }
+  .recovered img { width: 72px; height: 72px; flex: none; object-fit: cover; border-radius: 6px; }
+  .recovered p { margin: 0 0 0.4rem; font-size: 0.9rem; }
+  .answers { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .hint { margin: 0.4rem 0 0; color: #b3261e; font-size: 0.9rem; }
   .hint.muted { color: #666; }
   /* Phones: the sheet fills the screen so the keyboard leaves room for the description. */

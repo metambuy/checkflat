@@ -18,6 +18,8 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 lopdf = { version = "0.45", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 kamadak-exif = "0.6"
+# The zone rules for EXIF times that state no zone (D-036); already in the app through checkflat-report.
+jiff = "0.2"
 log = "0.4"
 # Project archives (Sprint 8b, D-035): stored entries only, so no compression feature. 7.2 is the last
 # line that builds with our rust-version (7.4 needs 1.88).

@@ -5,7 +5,8 @@ Allows taking a photo with the system camera app, picking an image with the syst
 #### This default permission set includes the following:
 
 - `allow-capture`
-- `allow-take-recovered-capture`
+- `allow-pending-captures`
+- `allow-forget-capture`
 - `allow-pick-image`
 - `allow-display-name`
 
@@ -73,6 +74,58 @@ Denies the display_name command without any pre-configured scope.
 <tr>
 <td>
 
+`camera-capture:allow-forget-capture`
+
+</td>
+<td>
+
+Enables the forget_capture command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`camera-capture:deny-forget-capture`
+
+</td>
+<td>
+
+Denies the forget_capture command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`camera-capture:allow-pending-captures`
+
+</td>
+<td>
+
+Enables the pending_captures command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`camera-capture:deny-pending-captures`
+
+</td>
+<td>
+
+Denies the pending_captures command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `camera-capture:allow-pick-image`
 
 </td>
@@ -92,32 +145,6 @@ Enables the pick_image command without any pre-configured scope.
 <td>
 
 Denies the pick_image command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`camera-capture:allow-take-recovered-capture`
-
-</td>
-<td>
-
-Enables the take_recovered_capture command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`camera-capture:deny-take-recovered-capture`
-
-</td>
-<td>
-
-Denies the take_recovered_capture command without any pre-configured scope.
 
 </td>
 </tr>

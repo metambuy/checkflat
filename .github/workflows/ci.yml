@@ -136,6 +136,12 @@ jobs:
           mkdir -p out
           cp src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk "out/checkflat-$VERSION-$VERSION_CODE-arm64.apk"
 
+      # The plugin's rules without Android in them: which form a capture belongs to, a lost result (D-036).
+      # After the build, which writes the Gradle files the CLI generates and compiles the same variant.
+      - name: Camera plugin unit tests (JUnit)
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :tauri-plugin-camera-capture:testReleaseUnitTest
+
       # The Dev → Seed command exists only in debug builds and local `dev-seed` measurement builds (D-026).
       # The .so is extracted to a file first so an unzip failure fails the step (inside a pipeline `|| true`
       # would hide it), and `update_observation` (a neighbour in the same command-name table) must be

@@ -4,7 +4,8 @@
 //! hour in offset). The WebView sends the IANA zone name (`Intl.DateTimeFormat().resolvedOptions()
 //! .timeZone`); `jiff` reads Android's system tz database and bundles one only on Windows. An
 //! unknown name falls back to the fixed offset the WebView also sends.
-use jiff::tz::{Offset, TimeZone};
+use checkflat_core::clock;
+use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 pub struct Clock {
@@ -15,19 +16,11 @@ impl Clock {
     /// `zone`: IANA name, e.g. `Europe/Lisbon`; `utc_offset_min`: the device's current offset,
     /// minutes east of UTC, used when the zone is unknown here.
     pub fn new(zone: &str, utc_offset_min: i32) -> Clock {
-        let tz = match TimeZone::get(zone) {
-            Ok(tz) => tz,
-            Err(e) => {
-                log::warn!("time zone {zone:?} unavailable ({e}); using the fixed offset {utc_offset_min} min");
-                Clock::fixed(utc_offset_min).tz
-            }
-        };
-        Clock { tz }
+        Clock { tz: clock::device_zone(zone, utc_offset_min) }
     }
 
     pub fn fixed(utc_offset_min: i32) -> Clock {
-        let secs = utc_offset_min.clamp(-18 * 60, 18 * 60) * 60;
-        Clock { tz: TimeZone::fixed(Offset::from_seconds(secs).expect("offset within ±18 h")) }
+        Clock { tz: clock::fixed_zone(utc_offset_min) }
     }
 
     /// `dd.mm.yyyy` of a stored UTC timestamp, in local time; the input itself when unparseable.
@@ -76,6 +69,17 @@ mod tests {
         assert_eq!(lisbon.iso_date("2026-10-25T23:30:00.000Z"), "2026-10-25", "UTC+0 after it");
         let azores = Clock::new("Atlantic/Azores", 0);
         assert_eq!(azores.date_time("2026-10-20T10:00:00.000Z"), "20.10.2026 10:00");
+    }
+
+    /// A photo without a zone is printed with the time its camera wrote, on both sides of the clock
+    /// change: storing and printing use the same rules (D-036).
+    #[test]
+    fn a_photo_without_a_zone_prints_the_time_the_camera_wrote() {
+        let zone = clock::device_zone("Europe/Lisbon", 0);
+        for (exif, printed) in [("2026:10:20 11:00:00", "20.10.2026 11:00"), ("2026:10:30 11:00:00", "30.10.2026 11:00")] {
+            let stored = checkflat_core::photos::exif_local_to_iso(exif, None, &zone).unwrap();
+            assert_eq!(Clock::new("Europe/Lisbon", 0).date_time(&stored), printed);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Connection setup: one connection per app, `foreign_keys = ON`, WAL journal, busy timeout,
-//! migrations applied on open.
+//! `synchronous = FULL` (each commit is on the disk before the save returns; under WAL, NORMAL could
+//! lose the last commits on a power cut, D-036), migrations applied on open.
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -36,7 +37,7 @@ fn configure(conn: &Connection) -> Result<()> {
         "PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
          PRAGMA busy_timeout = 5000;
-         PRAGMA synchronous = NORMAL;",
+         PRAGMA synchronous = FULL;",
     )?;
     Ok(())
 }

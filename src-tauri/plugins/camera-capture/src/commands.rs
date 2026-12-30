@@ -6,8 +6,8 @@ use crate::Result;
 
 /// Async so the blocking mobile call runs off the main thread.
 #[command]
-pub(crate) async fn capture<R: Runtime>(app: AppHandle<R>) -> Result<CaptureResponse> {
-    app.camera_capture().capture()
+pub(crate) async fn capture<R: Runtime>(app: AppHandle<R>, form: String) -> Result<CaptureResponse> {
+    app.camera_capture().capture(form)
 }
 
 #[command]
@@ -21,6 +21,11 @@ pub(crate) async fn pick_image<R: Runtime>(app: AppHandle<R>) -> Result<PickResp
 }
 
 #[command]
-pub(crate) async fn take_recovered_capture<R: Runtime>(app: AppHandle<R>) -> Result<CaptureResponse> {
-    app.camera_capture().take_recovered_capture()
+pub(crate) async fn pending_captures<R: Runtime>(app: AppHandle<R>) -> Result<PendingCaptures> {
+    app.camera_capture().pending_captures()
+}
+
+#[command]
+pub(crate) async fn forget_capture<R: Runtime>(app: AppHandle<R>, path: String) -> Result<()> {
+    app.camera_capture().forget_capture(path)
 }

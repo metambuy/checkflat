@@ -1,6 +1,7 @@
 package com.checkflat.cameracapture
 
 import android.app.Activity
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -8,27 +9,28 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.core.app.ShareCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.exifinterface.media.ExifInterface
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
@@ -51,6 +53,16 @@ class DisplayNameArgs {
 }
 
 @InvokeArg
+class CaptureArgs {
+    var form: String? = null
+}
+
+@InvokeArg
+class ForgetArgs {
+    var path: String? = null
+}
+
+@InvokeArg
 class PdfArgs {
     var path: String? = null
     var title: String? = null
@@ -66,17 +78,68 @@ private class PickFailure(val code: String, message: String) : java.io.IOExcepti
 
 @TauriPlugin
 class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
+    /** The file the open camera writes to; null when no capture is live in this process. */
     private var pendingFile: File? = null
-    private var pickPending = false
-    // When the camera was launched (elapsedRealtime), for the "after … ms" in the result line.
-    private var captureStartedAt = 0L
 
-    // The pick that has not been settled yet. `pickImage` must always resolve (a path, or nothing
-    // when the user backed out); if the system never delivers the activity result, the lifecycle
-    // watchdog below settles it as a cancel, so the UI is never left waiting.
-    @Volatile private var pickInvoke: Invoke? = null
-    private var pickObserver: LifecycleEventObserver? = null
     private val main = Handler(Looper.getMainLooper())
+
+    // One camera or picker call at a time, and none of them may stay open for good (ResultSlot).
+    private val slot = ResultSlot(LOST_RESULT_GRACE_MS) { ms, run -> main.postDelayed(run, ms) }
+
+    /**
+     * The app's activity as it is now. `activity` is the first one of the process: Android can
+     * destroy it behind the camera and make another in the same process, and Tauri keeps the first
+     * one's result launcher, which then neither receives the result nor opens anything again (D-036).
+     */
+    private var host: Activity = activity
+
+    init {
+        activity.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            private fun ours(a: Activity) = a.javaClass == activity.javaClass
+            override fun onActivityCreated(a: Activity, state: Bundle?) { if (ours(a)) host = a }
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityResumed(a: Activity) { if (a === host) slot.resumed() }
+            override fun onActivityPaused(a: Activity) { if (a === host) slot.paused() }
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) { if (a === host) slot.destroyed() }
+        })
+    }
+
+    /**
+     * Starts `intent` from the live activity and hands its result to `onResult`, or calls `onLost`
+     * when it is not coming ([ResultSlot]); exactly one of the two, once. A call that cannot start
+     * rejects, by `noApp` when no app takes the intent. Each call has its own launcher, so a late
+     * result can never be taken for the next call's.
+     */
+    private fun launchForResult(invoke: Invoke, intent: Intent, noApp: () -> Unit, onLost: () -> Unit, onResult: (ActivityResult) -> Unit) {
+        var launcher: ActivityResultLauncher<Intent>? = null
+        val call = slot.begin {
+            launcher?.unregister()
+            onLost()
+        }
+        if (call == null) {
+            Log.w(TAG, "rejected (in progress)")
+            invoke.reject("capture already in progress")
+            return
+        }
+        try {
+            launcher = (host as ComponentActivity).activityResultRegistry.register("checkflat-${SystemClock.elapsedRealtimeNanos()}", StartActivityForResult()) { result ->
+                if (slot.settle(call)) {
+                    launcher?.unregister()
+                    onResult(result)
+                }
+            }
+            launcher.launch(intent)
+        } catch (e: Exception) {
+            slot.settle(call)
+            launcher?.unregister()
+            pendingFile?.let { pending.forget(it.absolutePath) }
+            pendingFile = null
+            Log.w(TAG, "could not start ${intent.action}", e)
+            if (e is ActivityNotFoundException) noApp() else invoke.reject(e.message ?: e.toString())
+        }
+    }
 
     /**
      * Display name of a picked file (content:// via ContentResolver, file:// via the path).
@@ -118,13 +181,12 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun capture(invoke: Invoke) {
-        // Tauri's PluginManager keeps a single activity-result callback; a second capture while the
-        // camera is open would orphan the first Invoke (its promise would never settle).
-        if (pendingFile != null || pickPending) {
+        if (slot.busy) {
             Log.w(TAG, "capture: rejected (in progress)")
             invoke.reject("capture already in progress")
             return
         }
+        val form = invoke.parseArgs(CaptureArgs::class.java).form ?: ""
         purgeOldCache()
         val dir = File(activity.cacheDir, CAPTURES).apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -134,69 +196,82 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
             .putExtra(MediaStore.EXTRA_OUTPUT, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val page = host
         pendingFile = file
         // Persist the target before the camera opens: if Android kills this process while the
-        // camera is in front, the photo still lands in this file and `takeRecoveredCapture` finds it.
-        prefs().edit().putString(PENDING_CAPTURE, file.absolutePath).commit()
-        captureStartedAt = SystemClock.elapsedRealtime()
+        // camera is in front, the photo still lands in this file and `pendingCaptures` finds it.
+        // The form it is taken for goes with it: the photo returns to that one only (D-036).
+        pending.add(file.absolutePath, form)
+        val startedAt = SystemClock.elapsedRealtime()
+        val after = { "after ${SystemClock.elapsedRealtime() - startedAt} ms" }
         Log.i(TAG, "capture: launching file=${file.name} api=${Build.VERSION.SDK_INT}")
-        try {
-            startActivityForResult(invoke, intent, "onCaptureResult")
-        } catch (e: ActivityNotFoundException) {
+        launchForResult(invoke, intent, noApp = { invoke.reject("no camera app available", NO_CAMERA_APP) }, onLost = {
             pendingFile = null
-            prefs().edit().remove(PENDING_CAPTURE).commit()
-            Log.w(TAG, "capture: no camera app")
-            invoke.reject("no camera app available", NO_CAMERA_APP)
+            Log.w(TAG, "capture: no result; exists=${file.exists()} bytes=${file.length()} ${after()}")
+            // The photo may be there without its result: the page that asked for it takes it, if it
+            // did not go with its activity. The note stays in any case: a photo not saved yet, or not
+            // whole yet, is found when the page starts again (`pendingCaptures`).
+            val taken = file.length() > 0L && page === host && !page.isDestroyed
+            invoke.resolve(JSObject().apply { if (taken) put("path", file.absolutePath) })
+        }) { result ->
+            pendingFile = null
+            Log.i(TAG, "capture: result code=${result.resultCode} exists=${file.exists()} bytes=${file.length()} ${after()}")
+            // The photo stays noted until the page has stored it with its form and calls `forgetCapture`.
+            val end = pending.ended(file.absolutePath, result.resultCode == Activity.RESULT_OK, file.length())
+            if (end == PendingCaptures.End.CANCELLED) file.delete() // empty, if there at all
+            invoke.resolve(JSObject().apply { if (end == PendingCaptures.End.TAKEN) put("path", file.absolutePath) })
         }
     }
 
-    private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Synchronous writes (`commit`): the process may be gone a moment after the camera opens. */
+    private val pending = PendingCaptures(object : PendingCaptures.Store {
+        private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        override fun all() = prefs().all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        override fun put(key: String, value: String) { prefs().edit().putString(key, value).commit() }
+        override fun remove(key: String) { prefs().edit().remove(key).commit() }
+    })
+
+    private fun isCapture(file: File): Boolean =
+        file.canonicalPath.startsWith(File(activity.cacheDir, CAPTURES).canonicalPath + File.separator)
 
     /**
-     * A photo taken while Android killed the app: Tauri drops the camera's result when the process
-     * was recreated (its callback died with it), but the file is on disk and its path was saved by
-     * `capture`. Resolves `{ path }` once (then forgets it), or nothing when there is none, the
-     * file is missing or empty, or a capture is live in this process (that one is not lost).
+     * The photos no form has stored: taken while the app was not running (Tauri drops the camera's
+     * result when the process was recreated, but the file is on disk and `capture` noted its path and
+     * form), without a result, or not processed yet when the app was closed. Resolves `{ captures: [{ path, form }] }`, oldest first, and takes nothing: a photo
+     * is offered at every start until `forgetCapture`, and the startup cleaning of the cache keeps
+     * it whatever its age (D-036). Entries without a photo are left out (the camera was closed without
+     * one, or is still open), as is the capture that is live in this process.
      */
     @Command
-    fun takeRecoveredCapture(invoke: Invoke) {
-        if (pendingFile != null) {
-            invoke.resolve(JSObject())
-            return
+    fun pendingCaptures(invoke: Invoke) {
+        val captures = JSArray()
+        for (c in pending.all()) {
+            val file = File(c.path)
+            if (file == pendingFile || !file.isFile || file.length() == 0L || !isCapture(file)) continue
+            Log.i(TAG, "pending capture: ${file.name}")
+            captures.put(JSObject().apply {
+                put("path", c.path)
+                put("form", c.form)
+            })
         }
-        val saved = prefs().getString(PENDING_CAPTURE, null)
-        prefs().edit().remove(PENDING_CAPTURE).commit()
-        val file = saved?.let { File(it) }
-        val captures = File(activity.cacheDir, CAPTURES).canonicalPath + File.separator
-        if (file != null && file.isFile && file.length() > 0 && file.canonicalPath.startsWith(captures)) {
-            Log.i(TAG, "recovered a capture taken while the app was not running: ${file.name}")
-            invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
-        } else {
-            file?.delete()
-            invoke.resolve(JSObject())
-        }
+        invoke.resolve(JSObject().apply { put("captures", captures) })
     }
 
-    @ActivityCallback
-    fun onCaptureResult(invoke: Invoke, result: ActivityResult) {
-        val file = pendingFile
-        pendingFile = null
-        prefs().edit().remove(PENDING_CAPTURE).commit()
-        val after = if (captureStartedAt > 0L) SystemClock.elapsedRealtime() - captureStartedAt else -1L
-        captureStartedAt = 0L
-        Log.i(TAG, "capture: result code=${result.resultCode} exists=${file?.exists()} bytes=${file?.length()} after $after ms")
-        if (result.resultCode != Activity.RESULT_OK || file == null || !file.exists() || file.length() == 0L) {
-            file?.delete()
-            invoke.resolve(JSObject()) // cancelled: no path
-            return
+    /** The page has the photo stored with an observation, or the user gave it up: its original goes. */
+    @Command
+    fun forgetCapture(invoke: Invoke) {
+        val file = invoke.parseArgs(ForgetArgs::class.java).path?.let { File(it) }
+        if (file != null && file != pendingFile && isCapture(file)) {
+            pending.forget(file.path)
+            file.delete()
         }
-        invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
+        invoke.resolve()
     }
 
     /** Photo Picker (Android 11+; backported by Play services; ACTION_OPEN_DOCUMENT fallback). */
     @Command
     fun pickImage(invoke: Invoke) {
-        if (pendingFile != null || pickPending) {
+        if (slot.busy) {
             invoke.reject("capture already in progress")
             return
         }
@@ -204,58 +279,13 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         val request = PickVisualMediaRequest.Builder().setMediaType(PickVisualMedia.ImageOnly).build()
         val intent = PickVisualMedia().createIntent(activity, request)
         Log.i(TAG, "pick: launching ${intent.action} (API ${Build.VERSION.SDK_INT})")
-        pickPending = true
-        pickInvoke = invoke
-        watchPick(invoke)
-        try {
-            startActivityForResult(invoke, intent, "onPickResult")
-        } catch (e: ActivityNotFoundException) {
-            pickPending = false
-            pickInvoke = null
-            unwatchPick()
-            invoke.reject("no photo picker available", NO_PHOTO_PICKER)
-        }
+        launchForResult(invoke, intent, noApp = { invoke.reject("no photo picker available", NO_PHOTO_PICKER) }, onLost = {
+            Log.w(TAG, "pick: no result; settling as cancelled")
+            invoke.resolve(JSObject())
+        }) { result -> picked(invoke, result) }
     }
 
-    /** After the picker took our activity away and gave it back, wait a moment for the result, then settle as a cancel. */
-    private fun watchPick(invoke: Invoke) {
-        activity.runOnUiThread {
-            var left = false
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE) left = true
-                if (event == Lifecycle.Event.ON_RESUME && left) {
-                    main.postDelayed({ pickLost(invoke) }, LOST_RESULT_GRACE_MS)
-                }
-            }
-            pickObserver = observer
-            (activity as? LifecycleOwner)?.lifecycle?.addObserver(observer)
-        }
-    }
-
-    private fun unwatchPick() {
-        val observer = pickObserver ?: return
-        pickObserver = null
-        activity.runOnUiThread { (activity as? LifecycleOwner)?.lifecycle?.removeObserver(observer) }
-    }
-
-    private fun pickLost(invoke: Invoke) {
-        if (pickInvoke !== invoke) return // the result arrived (or it was settled already)
-        Log.w(TAG, "pick: no activity result after the app resumed; settling as cancelled")
-        pickInvoke = null
-        pickPending = false
-        unwatchPick()
-        invoke.resolve(JSObject())
-    }
-
-    @ActivityCallback
-    fun onPickResult(invoke: Invoke, result: ActivityResult) {
-        if (pickInvoke !== invoke) {
-            Log.w(TAG, "pick: result code=${result.resultCode} arrived after the pick was settled; ignored")
-            return
-        }
-        pickInvoke = null
-        pickPending = false
-        unwatchPick()
+    private fun picked(invoke: Invoke, result: ActivityResult) {
         val uri = PickVisualMedia().parseResult(result.resultCode, result.data)
         Log.i(TAG, "pick: result code=${result.resultCode} uri=${uri != null}")
         if (uri == null) {
@@ -434,12 +464,16 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** Drops cache copies older than a day (the Rust side has long since staged them). */
+    /**
+     * Drops cache copies older than a day (the Rust side has long since staged them), as the app does
+     * at startup (`cache::purge_originals`), except a capture still waiting to be recovered.
+     */
     private fun purgeOldCache() {
         val cutoff = System.currentTimeMillis() - 24L * 3600 * 1000
+        val waiting = pending.all().map { it.path }
         for (name in arrayOf(CAPTURES, PICKS)) {
             File(activity.cacheDir, name).listFiles()?.forEach { f ->
-                if (f.isFile && f.lastModified() < cutoff && f != pendingFile) f.delete()
+                if (f.isFile && f.lastModified() < cutoff && f.absolutePath !in waiting) f.delete()
             }
         }
     }
@@ -448,7 +482,6 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         const val TAG = "CheckflatPick"
         const val LOST_RESULT_GRACE_MS = 1500L
         const val PREFS = "camera-capture"
-        const val PENDING_CAPTURE = "pending_capture"
         const val PROVIDER_SUFFIX = "cameracapture"
         const val CAPTURES = "captures"
         const val PICKS = "picks"

@@ -2,8 +2,10 @@
   import { onMount } from "svelte";
   import { api } from "./lib/api";
   import { loadLang, t } from "./lib/i18n.svelte";
-  import { recoveredCapturePath, stagePath } from "./lib/photoSource";
+  import { pendingCaptures, stagePath } from "./lib/photoSource";
   import { DRAFT_KEY, recoverDraft } from "./lib/sheet/draft";
+  import { offerRecovered } from "./lib/sheet/recovered.svelte";
+  import RecoveredPhotoBar from "./lib/sheet/RecoveredPhotoBar.svelte";
   import { onBackButtonPress } from "@tauri-apps/api/app";
   import type { PluginListener } from "@tauri-apps/api/core";
   import { back, go, screen } from "./lib/nav.svelte";
@@ -24,11 +26,12 @@
   onMount(async () => {
     await loadLang();
     // An observation sheet that was open when Android killed the app comes back, with the photo
-    // that was being taken behind the camera (Sprint 3b, D-007 a).
+    // that was being taken behind the camera (Sprint 3b, D-007 a). A photo taken for another form is
+    // offered to the user instead (D-036).
     try {
-      const d = await recoverDraft({
+      const { draft: d, waiting } = await recoverDraft({
         loadRaw: () => api.getSetting(DRAFT_KEY),
-        takeCapture: recoveredCapturePath,
+        captures: pendingCaptures,
         stage: stagePath,
         existingTokens: (tokens) => api.existingStagedPhotos(tokens),
         targetExists: async (d) => {
@@ -45,6 +48,7 @@
         now: () => Date.now(),
       });
       if (d) go({ name: "plan", projectId: d.projectId, planId: d.planId, recovered: d });
+      void offerRecovered(waiting);
     } catch (e) {
       console.warn("[recovery] skipped", e);
     }
@@ -88,6 +92,7 @@
   {/if}
   <LanguageSwitch />
 </header>
+<RecoveredPhotoBar />
 
 <main>
   {#if !ready}

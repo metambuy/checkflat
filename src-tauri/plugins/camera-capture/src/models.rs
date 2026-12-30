@@ -9,6 +9,36 @@ pub struct CaptureResponse {
     pub path: Option<String>,
 }
 
+/// A photo taken while the app was not running, not yet given back to an observation.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCapture {
+    /// Absolute path of the original in the app cache dir.
+    pub path: String,
+    /// The form it was taken for, as given to `capture`; empty when not known.
+    #[serde(default)]
+    pub form: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureArgs {
+    pub form: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetArgs {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCaptures {
+    #[serde(default)]
+    pub captures: Vec<PendingCapture>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickResponse {

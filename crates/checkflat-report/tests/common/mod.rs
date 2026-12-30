@@ -100,7 +100,7 @@ pub fn photo(data: &Path, w: u32, h: u32, taken_at: &str) -> PhotoInput {
 }
 
 pub fn photo_seeded(data: &Path, w: u32, h: u32, taken_at: &str, seed: u32) -> PhotoInput {
-    let s = photos::stage(data, Cursor::new(jpeg_seeded(w, h, seed)), 0).unwrap();
+    let s = photos::stage(data, Cursor::new(jpeg_seeded(w, h, seed)), &checkflat_core::clock::fixed_zone(0)).unwrap();
     PhotoInput { token: s.token, taken_at: taken_at.to_string(), annotation: None }
 }
 

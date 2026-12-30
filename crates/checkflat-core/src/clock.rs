@@ -1,4 +1,5 @@
 //! UTC ISO-8601 (RFC 3339) timestamps with millisecond precision, e.g. `2026-09-25T10:03:12.345Z`.
+use jiff::tz::{Offset, TimeZone};
 use time::format_description::well_known::Rfc3339;
 use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
@@ -38,6 +39,21 @@ pub fn parse_compact(s: &str) -> Option<OffsetDateTime> {
 
 pub fn parse_iso(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &Rfc3339).ok()
+}
+
+/// The device's time zone as the WebView gives it: an IANA name (`Europe/Lisbon`) with its rules, or,
+/// when the name is unknown here, the fixed offset it also sends (minutes east of UTC). `jiff` reads
+/// Android's system tz database and bundles one only on Windows (D-024).
+pub fn device_zone(name: &str, utc_offset_min: i32) -> TimeZone {
+    TimeZone::get(name).unwrap_or_else(|e| {
+        log::warn!("time zone {name:?} unavailable ({e}); using the fixed offset {utc_offset_min} min");
+        fixed_zone(utc_offset_min)
+    })
+}
+
+pub fn fixed_zone(utc_offset_min: i32) -> TimeZone {
+    let secs = utc_offset_min.clamp(-18 * 60, 18 * 60) * 60;
+    TimeZone::fixed(Offset::from_seconds(secs).expect("offset within ±18 h"))
 }
 
 #[cfg(test)]
