@@ -123,6 +123,33 @@ fn taken_at_comes_from_exif_in_utc() {
     }
 }
 
+/// D-036: the decoder fills the missing part of a cut JPEG with grey and says nothing, so a photo that
+/// the camera was still writing was stored half grey.
+#[test]
+fn a_jpeg_cut_short_is_refused_and_its_file_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    // With EXIF holding an end marker, as the thumbnail in a camera's file does.
+    let mut whole = jpeg_with_exif(900, 600, None, Some("2026:10:05 14:03:09"), None);
+    let thumb = [0xFF, 0xE1, 0x00, 0x08, 0xFF, 0xD8, 0xFF, 0xD9, 0x00, 0x00];
+    whole.splice(2..2, thumb);
+    let source = dir.path().join("IMG_1.jpg");
+    for cut in [whole.len() / 10, whole.len() / 2, whole.len() - 2] {
+        std::fs::write(&source, &whole[..cut]).unwrap();
+        let r = photos::stage(dir.path(), std::fs::File::open(&source).unwrap(), &checkflat_core::clock::fixed_zone(0));
+        assert!(matches!(r, Err(CoreError::UnreadableImage(_))), "{cut} of {} bytes", whole.len());
+        assert_eq!(std::fs::metadata(&source).unwrap().len(), cut as u64, "the original stays for a later try");
+        assert!(tmp_files(dir.path()).is_empty());
+    }
+    // Space reserved for the file and not written yet reads as zeros.
+    let mut reserved = whole[..whole.len() / 2].to_vec();
+    reserved.resize(whole.len(), 0);
+    assert!(stage(dir.path(), reserved, 0).is_err());
+    // Once it is whole it is accepted; so is what phones append after the image (motion photos, previews).
+    assert!(stage(dir.path(), whole.clone(), 0).is_ok());
+    whole.extend_from_slice(b"SEFT appended data");
+    assert!(stage(dir.path(), whole, 0).is_ok());
+}
+
 #[test]
 fn png_with_alpha_and_garbage_and_heic() {
     let dir = tempfile::tempdir().unwrap();

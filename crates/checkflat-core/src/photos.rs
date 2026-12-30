@@ -13,7 +13,7 @@ use exif::{In, Tag, Value};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -81,13 +81,40 @@ fn is_heif(bytes: &[u8]) -> bool {
         && matches!(&bytes[8..12], b"heic" | b"heix" | b"hevc" | b"hevx" | b"hevm" | b"hevs" | b"heim" | b"heis" | b"mif1" | b"mif2" | b"msf1")
 }
 
-/// Decode, apply EXIF orientation, downsize, re-encode. `zone` is the device's, assumed for an EXIF
+/// Whether a JPEG reaches its end marker. The decoder fills whatever is missing from a cut file with grey
+/// and reports nothing, so a photo the camera is still writing would be stored like that (D-036). Walks
+/// the segments: the thumbnail inside the EXIF has an end marker of its own, and phones append data
+/// after the real one.
+fn jpeg_is_complete(b: &[u8]) -> bool {
+    let mut i = 2; // after SOI
+    while i + 1 < b.len() {
+        if b[i] != 0xFF {
+            i += 1; // compressed data, or stray bytes between segments
+            continue;
+        }
+        match b[i + 1] {
+            0xD9 => return true,
+            0xFF => i += 1,                            // fill byte
+            0x00 | 0x01 | 0xD0..=0xD8 => i += 2, // an escaped FF in the data, or a marker without content
+            _ => {
+                let Some(len) = b.get(i + 2..i + 4) else { return false };
+                i += 2 + usize::from(u16::from_be_bytes([len[0], len[1]])).max(2);
+            }
+        }
+    }
+    false
+}
+
+/// Decode, apply EXIF orientation, downsize, re-encode. A JPEG that is cut short is refused. `zone` is the device's, assumed for an EXIF
 /// time that states none ([`exif_taken_at`]).
 pub fn process(bytes: &[u8], zone: &TimeZone) -> Result<Processed> {
     if is_heif(bytes) {
         return Err(CoreError::UnsupportedImage);
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(unreadable)?;
+    if reader.format() == Some(ImageFormat::Jpeg) && !jpeg_is_complete(bytes) {
+        return Err(unreadable("the JPEG is incomplete"));
+    }
     let mut decoder = reader.into_decoder().map_err(unreadable)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let taken_at = decoder.exif_metadata().ok().flatten().and_then(|c| exif_taken_at(&c, zone));
