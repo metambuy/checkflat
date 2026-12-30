@@ -1560,7 +1560,7 @@ A and B were the planned runs. O, B3 and C were added to find out why B came out
 2. **Cache purge at startup.** Originals in `cache/captures/` and `cache/picks/`, and share copies and exports in `cache/reports/`, go when they are older than 24 h. A capture waiting to be recovered is spared at any age: the app asks the plugin which ones wait, and **without an answer it deletes no original**.
 3. **Rule for a photo time without a zone.** Read it with the rules of the device's time zone **on the photo's own date**, not with today's offset. In the hour that happens twice in October, the first one is used; a time in the hour skipped in March moves on by one hour. A zone in the file always wins. If the device's zone name is unknown, today's offset is used, as before. Still wrong: a photo taken in another country without a zone in it. **Dates already stored are not corrected**, because the original file is gone and nothing says which of them had no zone.
 4. **The drawing editor asks before discarding,** on Back, Escape and Cancelar, only if the drawing differs from the one opened. Back on the question closes the question.
-5. **A recovered photo belongs to a form.** Each form has an id, kept in its draft, and the plugin notes it with the photo before the camera opens. Several photos can wait. At startup a photo goes back by itself only if the restored form has that id. Any other photo is announced in a bar on every screen, and each form asks. The photo's note is removed only after the form's draft holds the photo (or the user deletes it), so a kill before the answer loses nothing. A photo left waiting by v0.1 or an earlier build has no form, so the app asks.
+5. **A recovered photo belongs to a form.** Each form has an id, kept in its draft, and the plugin notes it with the photo before the camera opens. Several photos can wait. At startup a photo goes back by itself only if the restored form has that id. Any other photo is announced in a bar on every screen, and each form asks. The photo's note is removed only after the form's draft holds the photo (or the user deletes it), so a kill before the answer loses nothing. **The same holds for every camera photo** (review below): its note stays when the camera returns, until its own form has stored it. A photo left waiting by v0.1 or an earlier build has no form, so the app asks.
 6. **A lost camera result.** The cause was not only the missing result: Tauri keeps the launcher of the process's first activity, and once Android replaces that activity (a display change, for instance) results never arrive and nothing opens again. The plugin now opens the camera and the picker from the activity that is alive, with a launcher of its own per call. One slot (`ResultSlot`) always ends: with the result, or as lost 1.5 s after the app is back in front without one, or when Android destroys the activity. If the photo was saved, it is used.
 7. **No second save.** The draft is deleted in the transaction that saves the observation, for new and edited ones. Pending draft writes finish before the save starts, and none starts during it. A save that fails keeps the draft.
 
@@ -1586,6 +1586,24 @@ Fix 3 has no emulator check (none was asked for); its tests store and print time
 **Limits.**
 - A photo that the camera saves after its call was given up as lost is offered at the next start, not at once.
 - A waiting photo that cannot be read is not shown, only logged, and its file stays.
-- Not changed, still in the backlog: a kill while a new camera photo is being processed, or between moving a photo and saving.
+- Not changed, still in the backlog: a kill between moving a photo and saving.
+- If storing the draft fails and the app is closed right after Guardar, the photo can be offered again although it was saved. The app asks, it never adds it by itself.
+- A JPEG without its end marker is refused also when it comes from the gallery.
 
-**Pending.** P30: camera, gallery, and Câmara again after an app switch.
+**Review of PR #18 (2026-12-30: Open Code Review, seven findings, two real; the rest found by checking the camera path).** One commit each, with a regression test.
+1. **Fixed: a photo could be lost while the form said "A preparar a foto…".** The note was removed when the camera returned, before the form had stored the photo. This was listed here as a known limit; it no longer is. A form closed during that time leaves the photo to be offered.
+2. **Fixed: an incomplete JPEG was stored with the missing part grey,** because the decoder reports nothing. It is refused now, and its original stays to be read again at the next start.
+3. **Fixed: if the draft could not be stored** (disk full), a recovered photo's original was deleted anyway.
+4. **Fixed: leaving and returning twice** could shorten the 1.5 s wait for a late result (OCR).
+5. **Fixed: an original could be deleted when its processed copy was already gone** (OCR). The draft lists each camera photo with its copy, and the copy is made again.
+6. **Fixed: "cancelled" with a photo in the file, and "OK" with an empty file.** Reopening the app from its icon ends the camera as cancelled (`singleTask`), even while it saves. A cancelled capture with content is kept and the user is asked, in the open form and in the bar; an OK with an empty file keeps its note and its form; only an empty cancelled file is deleted. The question now says "que não está em nenhuma observação" instead of "quando a aplicação se fechou".
+7. **Not fixed, cause found: the form can stay on "A preparar a foto…"** after the camera or the gallery returns, until the page calls the backend again (typing does). The plugin has answered; the answer waits in the queue of `tao` 0.35.3, the event loop under Tauri 2.11. When an app event (resume, focus) and the wake-up for the queue arrive together, Android reports only the first, and tao then does not look at the queue. Android's documentation says to treat every return as a possible wake-up; tao 0.37 does (its PR #1304). It is older than this sprint, and may be the slow case of D-026 (item 4). Emulator: 5 of 40 returns stuck; with that one step added to tao in a throwaway build, 0 of 40. Tauri 2.11 does not accept tao 0.37, so the fix is an update to Tauri 2.12 or a patched tao: Martín decides.
+
+| | Emulator check (2026-12-30) | Result |
+|---|---|---|
+| R1 | App killed as the camera returned (2×) and while the form said "A preparar a foto…" (2×) | Before: photo lost. New: ✅ 4 of 4 back in the same form, note gone afterwards |
+| R2 | App reopened from its icon behind the camera, whole photo in the file | ✅ asked in the form; Juntar adds it once |
+| R3 | Same with half a photo, completed later | ✅ not shown, not deleted; offered after a restart once whole |
+| R4 | Same with nothing written | ✅ nothing offered, nothing left |
+
+**Pending.** P30: how often item 7 happens there, and camera and gallery with this build.

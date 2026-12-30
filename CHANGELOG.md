@@ -7,9 +7,11 @@
 - **Back in the drawing editor asks first** when the drawing was changed ("Descartar o desenho?"). Cancelar and Escape too.
 - **A photo recovered after Android closed the app** returns only to the form it was taken for. Otherwise a bar on every screen says that it is waiting, and each form asks "Juntar a esta observação?" [Juntar] [Não]. It stays until it is added or deleted (Eliminar).
 - **A lost camera result no longer blocks the camera** until the app is restarted, and the photo is recovered. The gallery had the same fault and has the same fix.
+- **A photo is no longer lost if the app closes while it says "A preparar a foto…".** It comes back to its form. A photo that the camera left although it reported "cancelled" is offered too.
+- **An incomplete photo is refused** instead of stored with a grey part, and it is not deleted.
 - **An observation can no longer be saved twice** when Android closes the app right after Guardar.
 - **CI** also runs the camera plugin's own tests (new).
-- **No database migration.** Tests: Rust 273 (was 267), frontend 212 (was 207), camera plugin 6 (new). Emulator checks C1 to C7 in D-036. Not yet tried on the P30.
+- **No database migration.** Tests: Rust 274 (was 267), frontend 215 (was 207), camera plugin 10 (new). Emulator checks C1 to C7 and R1 to R4 in D-036. **Known:** the form can stay on "A preparar a foto…" until something is typed; the cause is in Tauri's event loop and is not fixed yet (D-036). Not yet tried on the P30.
 
 ## Sprint 8b: 2026-12-28 (projects from the phone to the computer, version 0.2.0; D-035)
 - **Exportar (Android).** The project screen can put the whole project in one `.zip` file, to save (Guardar) or share (Partilhar). **Exporting fixes the project's numbers,** as a report does, and the app says so before it starts. The card shows the file's name and size and how many photos could not be read.
