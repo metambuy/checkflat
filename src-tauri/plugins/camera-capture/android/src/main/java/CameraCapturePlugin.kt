@@ -208,21 +208,20 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         launchForResult(invoke, intent, noApp = { invoke.reject("no camera app available", NO_CAMERA_APP) }, onLost = {
             pendingFile = null
             Log.w(TAG, "capture: no result; exists=${file.exists()} bytes=${file.length()} ${after()}")
-            // The photo may be there without its result: the page that asked for it takes it. If that
-            // page went with its activity, or no photo has been saved yet, the note stays, and the
-            // photo is found when the page starts again (`pendingCaptures`).
+            // The photo may be there without its result: the page that asked for it takes it, if it
+            // did not go with its activity. The note stays in any case: a photo not saved yet, or not
+            // whole yet, is found when the page starts again (`pendingCaptures`).
             val taken = file.length() > 0L && page === host && !page.isDestroyed
-            if (taken) pending.forget(file.absolutePath)
             invoke.resolve(JSObject().apply { if (taken) put("path", file.absolutePath) })
         }) { result ->
             pendingFile = null
-            pending.forget(file.absolutePath)
             Log.i(TAG, "capture: result code=${result.resultCode} exists=${file.exists()} bytes=${file.length()} ${after()}")
-            if (result.resultCode != Activity.RESULT_OK || file.length() == 0L) {
+            // The photo stays noted until the page has stored it with its form and calls `forgetCapture`.
+            if (pending.ended(file.absolutePath, result.resultCode == Activity.RESULT_OK, file.length())) {
+                invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
+            } else {
                 file.delete()
                 invoke.resolve(JSObject()) // cancelled: no path
-            } else {
-                invoke.resolve(JSObject().apply { put("path", file.absolutePath) })
             }
         }
     }
@@ -239,9 +238,9 @@ class CameraCapturePlugin(private val activity: Activity) : Plugin(activity) {
         file.canonicalPath.startsWith(File(activity.cacheDir, CAPTURES).canonicalPath + File.separator)
 
     /**
-     * The photos taken while the app was not running, or whose result was lost: Tauri drops the
-     * camera's result when the process was recreated, but the file is on disk and `capture` noted its
-     * path and form. Resolves `{ captures: [{ path, form }] }`, oldest first, and takes nothing: a photo
+     * The photos no form has stored: taken while the app was not running (Tauri drops the camera's
+     * result when the process was recreated, but the file is on disk and `capture` noted its path and
+     * form), without a result, or not processed yet when the app was closed. Resolves `{ captures: [{ path, form }] }`, oldest first, and takes nothing: a photo
      * is offered at every start until `forgetCapture`, and the startup cleaning of the cache keeps
      * it whatever its age (D-036). Entries without a photo are left out (the camera was closed without
      * one, or is still open), as is the capture that is live in this process.

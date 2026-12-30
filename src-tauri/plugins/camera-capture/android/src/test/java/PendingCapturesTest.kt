@@ -2,6 +2,8 @@ package com.checkflat.cameracapture
 
 import com.checkflat.cameracapture.PendingCaptures.Capture
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PendingCapturesTest {
@@ -20,6 +22,17 @@ class PendingCapturesTest {
         pending.forget("/c/IMG_1.jpg")
         pending.forget("/c/IMG_9.jpg")
         assertEquals(listOf(Capture("/c/IMG_2.jpg", "form-b")), pending.all())
+    }
+
+    @Test
+    fun aPhotoStaysNotedWhenTheCameraReturnsUntilThePageHasStoredIt() {
+        pending.add("/c/IMG_1.jpg", "form-a")
+        assertTrue(pending.ended("/c/IMG_1.jpg", ok = true, bytes = 64_000))
+        assertEquals("the app may be closed while the page processes it", listOf(Capture("/c/IMG_1.jpg", "form-a")), pending.all())
+        pending.forget("/c/IMG_1.jpg")
+        pending.add("/c/IMG_2.jpg", "form-a")
+        assertFalse(pending.ended("/c/IMG_2.jpg", ok = false, bytes = 0))
+        assertEquals("closed without a photo", emptyList<Capture>(), pending.all())
     }
 
     @Test

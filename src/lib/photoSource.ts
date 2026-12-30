@@ -39,7 +39,8 @@ async function pathFrom(command: "capture" | "pick_image", args?: Record<string,
 
 /**
  * System camera app → path of the captured file, or null when cancelled. `form` is the open sheet's id:
- * if Android closes the app meanwhile, the photo goes back to that sheet only (sheet/draft.ts).
+ * if Android closes the app before the photo is stored there, it goes back to that sheet only
+ * (sheet/draft.ts). The caller forgets it (`forgetCapture`) once it is stored.
  */
 export const capturePath = (form: string) => timed("camera", () => pathFrom("capture", { form }));
 
@@ -57,7 +58,7 @@ async function pickFile(): Promise<string | null> {
  */
 export const pickPath = (): Promise<string | null> => timed("pick", async () => ((await isAndroid()) ? pathFrom("pick_image") : pickFile()));
 
-/** Photos taken while Android had closed the app (see the plugin), oldest first, until `forgetCapture`. */
+/** Camera photos no form has stored (see the plugin), oldest first, until `forgetCapture`. */
 export const pendingCaptures = () => invoke<{ captures: PendingCapture[] }>("plugin:camera-capture|pending_captures").then((r) => r.captures);
 /** The photo is stored with an observation, or was given up: it is not offered again and its original goes. */
 export const forgetCapture = (path: string) => invoke<void>("plugin:camera-capture|forget_capture", { path });
@@ -77,7 +78,10 @@ export async function stagePath(path: string): Promise<StagedPhoto> {
 
 export const captureStagedPhoto = async (): Promise<StagedPhoto | null> => {
   const p = await capturePath("");
-  return p ? stagePath(p) : null;
+  if (!p) return null;
+  const photo = await stagePath(p);
+  await forgetCapture(p); // a test screen: it belongs to no form, and must not be offered to one
+  return photo;
 };
 export const pickStagedPhoto = async (): Promise<StagedPhoto | null> => {
   const p = await pickPath();

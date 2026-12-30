@@ -14,7 +14,7 @@ export const MAX_AGE_MS = 24 * 3600 * 1000;
 export interface SheetState {
   /** This opening of the sheet, kept through a restore: a photo goes back only to the form it was taken for (D-036). "" in a draft from before it. */
   formId: string;
-  /** Recovered captures already among the photos, by the path of their original, so a kill cannot add one twice. */
+  /** Camera photos already among the photos, by the path of their original, so a kill cannot add one twice. */
   captures: string[];
   fraction: string;
   description: string;

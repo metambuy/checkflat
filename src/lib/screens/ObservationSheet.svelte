@@ -17,7 +17,7 @@
   import { addStaged, canAdd, canSave, count, MAX_PHOTOS, noPhotos, removeExisting, removeStaged, setAnnotation, shown, startAdd, toSave, watchReturn, withExisting, type Phase, type PhotoItem, type PhotoSet, type SheetPhotos } from "../sheet/photos";
   import { devlog } from "../devlog";
   import { settleCaptures, type SheetState } from "../sheet/draft";
-  import { recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
+  import { offerRecovered, recoveredPhoto, takeRecovered } from "../sheet/recovered.svelte";
   import { formatDateTime } from "../report/format";
   import type { Size } from "../annotate/geometry";
   import type { Annotation } from "../annotate/model";
@@ -150,19 +150,23 @@
 
   // Staged files that were not saved go away with the sheet. A saved one was moved out of tmp/
   // already, and discarding a missing file is a no-op, so this also covers a successful save.
+  let gone = false;
   onDestroy(() => {
+    gone = true;
     for (const p of photos.staged) void api.discardStagedPhoto(p.token).catch(() => {});
     // Saved or given up with the sheet: an original still kept would be offered again.
     for (const p of unsettled) void forgetCapture(p).catch(() => {});
   });
 
-  async function add(getPath: () => Promise<string | null>) {
+  /** `capture`: the photo comes from the camera, whose original stays noted in the plugin until the photo is stored with this sheet's draft (D-036). */
+  async function add(getPath: () => Promise<string | null>, capture = false) {
+    let original: string | null = null;
     // "Preparing photo…" from the moment the camera/picker hands control back until the file is
     // processed (HEIC conversion, cloud download); every way out ends idle.
     const r = await startAdd(
       () => !saving && canAdd(photos, blocked),
       async () => void (await onstate?.(snapshot(), true)),
-      { getPath, stage: stagePath, watchReturn: () => watchReturn(window, document) },
+      { getPath: async () => (original = await getPath()), stage: stagePath, watchReturn: () => watchReturn(window, document) },
       (p) => {
         if (p === "picking") photoError = null;
         phase = p;
@@ -170,7 +174,19 @@
       },
     );
     if (!r) return;
-    if (r.staged) photos = addStaged(photos, r.staged);
+    if (gone) {
+      // The sheet was closed, without a question, while the photo was prepared: a camera photo is offered instead of dropped.
+      if (r.staged) void api.discardStagedPhoto(r.staged.token).catch(() => {});
+      if (capture && original !== null) void offerRecovered([{ path: original, form: formId }]);
+      return;
+    }
+    if (r.staged) {
+      photos = addStaged(photos, r.staged);
+      if (capture && original !== null) {
+        captures = [...captures, original];
+        void settle([original]);
+      }
+    }
     if (r.error) photoError = asAppError(r.error);
   }
   function removeItem(key: string, staged: boolean) {
@@ -270,7 +286,7 @@
       {/if}
       <div class="add-row">
         {#if camera}
-          <button type="button" onclick={() => add(() => capturePath(formId))} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
+          <button type="button" onclick={() => add(() => capturePath(formId), true)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.camera")}</button>
         {/if}
         <button type="button" onclick={() => add(pickPath)} disabled={saving || !canAdd(photos, blocked)}>{t("photos.gallery")}</button>
         {#if phase === "preparing"}<span class="muted" aria-live="polite">{t("photos.preparing")}</span>{/if}

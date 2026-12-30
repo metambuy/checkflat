@@ -1,10 +1,11 @@
 package com.checkflat.cameracapture
 
 /**
- * The captures whose result has not reached the page, by file path, each with the form (the open
- * observation sheet) it was taken for (D-036). Written before the camera opens, so a photo taken while
- * Android had closed the app is found at the next start; an entry goes when its result arrives or when
- * the page has dealt with the photo ([forget]). More than one can wait: a photo nobody has placed yet
+ * The captures no observation form has stored yet, by file path, each with the form (the open
+ * observation sheet) it was taken for (D-036). Written before the camera opens, and kept when the
+ * camera returns with a photo: the page still has to process it, and the app can be closed meanwhile.
+ * An entry goes when the page has stored the photo with its form, or the user gave it up ([forget]), or
+ * when the camera was closed without one ([ended]). More than one can wait: a photo nobody has placed yet
  * and a later one. Kept in [Store], SharedPreferences in the app.
  */
 internal class PendingCaptures(private val store: Store) {
@@ -21,6 +22,13 @@ internal class PendingCaptures(private val store: Store) {
     fun forget(path: String) {
         store.remove(PREFIX + path)
         if (store.all()[OLD_KEY] == path) store.remove(OLD_KEY)
+    }
+
+    /** The camera returned: `ok` as it says, with `bytes` in the file. True when there is a photo for the page. */
+    fun ended(path: String, ok: Boolean, bytes: Long): Boolean {
+        val taken = ok && bytes > 0L
+        if (!taken) forget(path)
+        return taken
     }
 
     /** Every entry, oldest first (the file names carry the time), whether or not its photo exists. */
